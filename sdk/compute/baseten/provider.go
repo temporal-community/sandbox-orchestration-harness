@@ -155,6 +155,7 @@ func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderS
 	request := sandbox.ProcessExecOptions{Command: cmd, KeepAlive: true}
 	if options != nil {
 		request.WorkingDir = options.WorkingDirectory
+		request.Env = options.Env
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline).Truncate(time.Second)

@@ -119,6 +119,9 @@ func (p *daytonaProvider) ExecuteCommand(ctx context.Context, status *compute.Pr
 	if options != nil && options.WorkingDirectory != "" {
 		opts = append(opts, daytonaoptions.WithCwd(options.WorkingDirectory))
 	}
+	if options != nil && len(options.Env) > 0 {
+		opts = append(opts, daytonaoptions.WithCommandEnv(options.Env))
+	}
 	result, err := sandbox.Process.ExecuteCommand(ctx, cmd, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("daytona: execute command: %w", err)

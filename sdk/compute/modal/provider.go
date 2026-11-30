@@ -132,6 +132,7 @@ func (p *modalProvider) ExecuteCommand(ctx context.Context, status *compute.Prov
 	if options != nil {
 		params = &modal.SandboxExecParams{
 			Workdir: options.WorkingDirectory,
+			Env:     options.Env,
 		}
 	}
 

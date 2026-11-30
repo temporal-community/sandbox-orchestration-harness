@@ -38,6 +38,20 @@ func TestExecuteCommandRejectsInvalidWorkingDirectory(t *testing.T) {
 	}
 }
 
+func TestExecuteCommandRejectsInvalidEnv(t *testing.T) {
+	s := runningController(compute.NoIdleTimeout)
+	for _, key := range []string{"", "1FOO", "FOO-BAR"} {
+		err := s.validateExecuteCommand(SandboxExecuteCommandInput{Command: "ls", Options: &command.Options{Env: map[string]string{key: "v"}}})
+		var app *temporal.ApplicationError
+		if !errors.As(err, &app) || app.Type() != "InvalidArgument" {
+			t.Errorf("env key %q: err = %v, want InvalidArgument", key, err)
+		}
+	}
+	if err := s.validateExecuteCommand(SandboxExecuteCommandInput{Command: "ls", Options: &command.Options{Env: map[string]string{"FOO": ""}}}); err != nil {
+		t.Errorf("valid env: %v", err)
+	}
+}
+
 func TestFailedCommandRestartsIdleTimer(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()

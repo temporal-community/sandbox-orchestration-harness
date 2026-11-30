@@ -2,24 +2,73 @@ package command
 
 import (
 	"fmt"
+	"maps"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
+// Option names, as they appear in the contract and in UnsupportedError.
+const (
+	OptionWorkingDirectory = "working_directory"
+	OptionEnv              = "env"
+)
+
+var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 type Options struct {
-	WorkingDirectory string `json:"working_directory,omitempty"`
+	WorkingDirectory string            `json:"working_directory,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
 }
 
-// Validate rejects options that no provider can honor.
+// Set returns the names of the options that are set.
+func (o *Options) Set() []string {
+	var names []string
+	if o == nil {
+		return names
+	}
+	if o.WorkingDirectory != "" {
+		names = append(names, OptionWorkingDirectory)
+	}
+	if len(o.Env) > 0 {
+		names = append(names, OptionEnv)
+	}
+	return names
+}
+
+// Validate rejects malformed options.
 func (o *Options) Validate() error {
-	if o == nil || o.WorkingDirectory == "" {
+	if o == nil {
 		return nil
 	}
-	if strings.ContainsRune(o.WorkingDirectory, 0) {
-		return fmt.Errorf("working_directory contains a NUL byte")
+	if o.WorkingDirectory != "" {
+		if err := validateText(OptionWorkingDirectory, o.WorkingDirectory); err != nil {
+			return err
+		}
+		if !path.IsAbs(o.WorkingDirectory) {
+			return fmt.Errorf("working_directory %q is not an absolute path", o.WorkingDirectory)
+		}
 	}
-	if !path.IsAbs(o.WorkingDirectory) {
-		return fmt.Errorf("working_directory %q is not an absolute path", o.WorkingDirectory)
+	for _, key := range slices.Sorted(maps.Keys(o.Env)) {
+		if !envKey.MatchString(key) {
+			return fmt.Errorf("env key %q is not a valid variable name", key)
+		}
+		if err := validateText("env value for "+key, o.Env[key]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateText rejects text that can't pass unchanged through JSON and C strings.
+func validateText(name, value string) error {
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("%s is not valid UTF-8", name)
+	}
+	if strings.ContainsRune(value, 0) {
+		return fmt.Errorf("%s contains a NUL byte", name)
 	}
 	return nil
 }

@@ -236,8 +236,8 @@ func (p *provider) DeleteSnapshot(ctx context.Context, snapshot *compute.Provide
 }
 
 func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
-	if options != nil && options.WorkingDirectory != "" {
-		return nil, compute.UnsupportedOption(compute.OperationCommand, "working_directory", "smol-cloud exec has no working directory")
+	if err := compute.RefuseCommandOptions(options, "smol-cloud exec has no option to set them", command.OptionWorkingDirectory, command.OptionEnv); err != nil {
+		return nil, err
 	}
 	id, err := p.machineID(status)
 	if err != nil {

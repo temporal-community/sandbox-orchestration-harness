@@ -225,8 +225,8 @@ func (p *gkeAgentSandboxProvider) DeleteSnapshot(ctx context.Context, snapshot *
 }
 
 func (p *gkeAgentSandboxProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
-	if options != nil && options.WorkingDirectory != "" {
-		return nil, compute.UnsupportedOption(compute.OperationCommand, "working_directory", "the agent-sandbox client in use has no working directory")
+	if err := compute.RefuseCommandOptions(options, "the agent-sandbox client in use has no option to set them", command.OptionWorkingDirectory, command.OptionEnv); err != nil {
+		return nil, err
 	}
 	sb, err := p.client.GetSandbox(ctx, status.InstanceID, p.namespace)
 	if err != nil {

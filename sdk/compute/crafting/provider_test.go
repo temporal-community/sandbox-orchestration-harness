@@ -2,6 +2,8 @@ package crafting
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -315,4 +317,18 @@ func contains(haystack []string, needle string) bool {
 		}
 	}
 	return false
+}
+
+func TestExecuteCommandRefusesEnv(t *testing.T) {
+	runner := craftingtest.NewRunner()
+	p := testProvider(t, runner, nil)
+
+	_, err := p.ExecuteCommand(context.Background(), &compute.ProviderStatus{InstanceID: "lab/tsp-abc"}, "ls", &command.Options{Env: map[string]string{"FOO": "bar"}})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"env"}) {
+		t.Fatalf("err = %v, want unsupported env", err)
+	}
+	if len(runner.Calls()) != 0 {
+		t.Errorf("calls = %v, want none", runner.Calls())
+	}
 }

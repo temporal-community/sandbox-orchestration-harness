@@ -3,17 +3,21 @@ package compute
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 )
 
 // ErrorTypeUnsupported is the ApplicationError type for an UnsupportedError.
 const ErrorTypeUnsupported = "Unsupported"
 
-// UnsupportedError reports an operation or option the provider or policy refuses.
+// UnsupportedError reports an operation or options the provider or policy refuses.
 type UnsupportedError struct {
 	// Operation is the refused operation.
 	Operation Operation `json:"operation,omitempty"`
-	// Option is the refused option's field name, such as "working_directory".
-	Option string `json:"option,omitempty"`
+	// Options are the refused options' names, such as "working_directory".
+	Options []string `json:"options,omitempty"`
 	// Reason explains the refusal.
 	Reason string `json:"reason,omitempty"`
 }
@@ -21,8 +25,14 @@ type UnsupportedError struct {
 func (e *UnsupportedError) Error() string {
 	var msg string
 	switch {
-	case e.Option != "":
-		msg = fmt.Sprintf("%s option %q is not supported", e.Operation, e.Option)
+	case len(e.Options) == 1:
+		msg = fmt.Sprintf("%s option %q is not supported", e.Operation, e.Options[0])
+	case len(e.Options) > 1:
+		quoted := make([]string, len(e.Options))
+		for i, option := range e.Options {
+			quoted[i] = fmt.Sprintf("%q", option)
+		}
+		msg = fmt.Sprintf("%s options %s are not supported", e.Operation, strings.Join(quoted, ", "))
 	case e.Operation != "":
 		msg = fmt.Sprintf("%s is not supported", e.Operation)
 	default:
@@ -39,7 +49,16 @@ func (e *UnsupportedError) Is(target error) bool {
 	return target == errors.ErrUnsupported
 }
 
-// UnsupportedOption returns an UnsupportedError for an option of operation.
-func UnsupportedOption(operation Operation, option, reason string) error {
-	return &UnsupportedError{Operation: operation, Option: option, Reason: reason}
+// RefuseCommandOptions returns an UnsupportedError naming every option in refused that options sets, or nil.
+func RefuseCommandOptions(options *command.Options, reason string, refused ...string) error {
+	var names []string
+	for _, name := range options.Set() {
+		if slices.Contains(refused, name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return &UnsupportedError{Operation: OperationCommand, Options: names, Reason: reason}
 }

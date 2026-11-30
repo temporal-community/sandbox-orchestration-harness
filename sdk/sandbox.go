@@ -14,6 +14,7 @@ import (
 	wfIface "github.com/temporal-community/sandbox-orchestration-harness/sdk/workflow"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 )
 
@@ -139,6 +140,18 @@ func WithWorkingDirectory(dir string) ExecuteCommandOption {
 	return func(c *executeCommandConfig) { c.commandOptions().WorkingDirectory = dir }
 }
 
+// WithEnv adds environment variables to the sandbox's own for the command, merging repeated calls.
+// Values are stored in workflow history, so encrypt payloads with a codec before passing secrets.
+func WithEnv(env map[string]string) ExecuteCommandOption {
+	return func(c *executeCommandConfig) {
+		opts := c.commandOptions()
+		if opts.Env == nil {
+			opts.Env = make(map[string]string, len(env))
+		}
+		maps.Copy(opts.Env, env)
+	}
+}
+
 // SandboxOption is a functional option for NewSandbox.
 type SandboxOption func(*sandboxConfig)
 
@@ -183,6 +196,10 @@ func (b *sandboxBase) ExecuteCommand(ctx workflow.Context, cmd string, opts ...E
 	cfg := &executeCommandConfig{}
 	for _, o := range opts {
 		o(cfg)
+	}
+	// Options are checked here too, because payload encoding replaces invalid UTF-8 before the sandbox sees it.
+	if err := cfg.options.Validate(); err != nil {
+		return nil, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidArgument", err)
 	}
 	updateID, err := sideEffectUUID(ctx)
 	if err != nil {

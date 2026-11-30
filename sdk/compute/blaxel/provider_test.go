@@ -112,6 +112,7 @@ func TestLifecycleAndSnapshot(t *testing.T) {
 			w.WriteHeader(http.StatusAccepted)
 			fmt.Fprint(w, `{"message":"Standby requested"}`)
 		case route == "POST /sbx/process":
+			execed = nil
 			_ = json.NewDecoder(r.Body).Decode(&execed)
 			fmt.Fprint(w, `{"name":"proc-1","status":"running"}`)
 		case route == "GET /sbx/process/proc-1":
@@ -160,11 +161,17 @@ func TestLifecycleAndSnapshot(t *testing.T) {
 	if err != nil || result.ExitCode != 7 || result.Stdout != "hello" || result.Stderr != "oops" {
 		t.Fatalf("exec: %v %v", result, err)
 	}
-	if execed["command"] != "exit 7" || execed["keepAlive"] != true || execed["timeout"].(float64) < 50 || execed["workingDir"] != nil {
+	if execed["command"] != "exit 7" || execed["keepAlive"] != true || execed["timeout"].(float64) < 50 || execed["workingDir"] != nil || execed["env"] != nil {
 		t.Fatalf("exec request: %v", execed)
 	}
 	if _, err := instance.ExecuteCommand(ctx, status, "exit 7", &command.Options{WorkingDirectory: "/work"}); err != nil || execed["workingDir"] != "/work" {
 		t.Fatalf("exec with working directory: %v %v", execed, err)
+	}
+	if _, err := instance.ExecuteCommand(ctx, status, "exit 7", &command.Options{Env: map[string]string{"FOO": "bar"}}); err != nil {
+		t.Fatal(err)
+	}
+	if env, _ := execed["env"].(map[string]any); len(env) != 1 || env["FOO"] != "bar" || execed["workingDir"] != nil {
+		t.Fatalf("exec with env: %v", execed)
 	}
 	// Suspend asks for standby and returns once the sandbox is there.
 	if err := instance.Suspend(ctx, status); err != nil || standby != "STANDBY" {
@@ -191,7 +198,7 @@ func TestLifecycleAndSnapshot(t *testing.T) {
 	if err := instance.DeleteSnapshot(ctx, snap); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 18 {
+	if len(calls) != 22 {
 		t.Fatalf("unexpected calls: %v", calls)
 	}
 }

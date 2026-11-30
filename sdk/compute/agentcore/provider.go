@@ -133,8 +133,8 @@ func (p *agentCoreRuntimeProvider) DeleteSnapshot(_ context.Context, _ *compute.
 }
 
 func (p *agentCoreRuntimeProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
-	if options != nil && options.WorkingDirectory != "" {
-		return nil, compute.UnsupportedOption(compute.OperationCommand, "working_directory", "agentcore-runtime commands have no working directory")
+	if err := compute.RefuseCommandOptions(options, "agentcore-runtime has no option to set them", command.OptionWorkingDirectory, command.OptionEnv); err != nil {
+		return nil, err
 	}
 	timeout := int32(300)
 	out, err := p.client.InvokeAgentRuntimeCommand(ctx, &bedrockagentcore.InvokeAgentRuntimeCommandInput{

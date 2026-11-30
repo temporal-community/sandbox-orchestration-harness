@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -444,7 +445,15 @@ func TestRestoreRequestsNetworkPolicy(t *testing.T) {
 func TestExecuteCommandRefusesWorkingDirectory(t *testing.T) {
 	_, err := (&provider{}).ExecuteCommand(context.Background(), &compute.ProviderStatus{}, "ls", &command.Options{WorkingDirectory: "/work"})
 	var unsupported *compute.UnsupportedError
-	if !errors.As(err, &unsupported) || unsupported.Option != "working_directory" {
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"working_directory"}) {
 		t.Fatalf("err = %v, want unsupported working_directory", err)
+	}
+}
+
+func TestExecuteCommandRefusesEnv(t *testing.T) {
+	_, err := (&provider{}).ExecuteCommand(context.Background(), &compute.ProviderStatus{}, "ls", &command.Options{Env: map[string]string{"FOO": "bar"}})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"env"}) {
+		t.Fatalf("err = %v, want unsupported env", err)
 	}
 }

@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
@@ -15,7 +16,7 @@ func encoded(err error) error {
 }
 
 func TestAsUnsupported(t *testing.T) {
-	want := compute.UnsupportedError{Operation: compute.OperationCommand, Option: "working_directory", Reason: "no working directory"}
+	want := compute.UnsupportedError{Operation: compute.OperationCommand, Options: []string{"working_directory"}, Reason: "no working directory"}
 	refusal := temporal.NewNonRetryableApplicationError(want.Error(), compute.ErrorTypeUnsupported, nil, want)
 	noReason := compute.UnsupportedError{Operation: compute.OperationSnapshot}
 	for _, test := range []struct {
@@ -42,7 +43,7 @@ func TestAsUnsupported(t *testing.T) {
 				}
 				return
 			}
-			if !ok || *got != *test.want {
+			if !ok || !reflect.DeepEqual(*got, *test.want) {
 				t.Fatalf("AsUnsupported = %+v, %v; want %+v", got, ok, *test.want)
 			}
 		})

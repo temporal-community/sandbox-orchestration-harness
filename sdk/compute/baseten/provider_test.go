@@ -100,6 +100,7 @@ func TestLifecycle(t *testing.T) {
 		case route == "GET /v1/sandboxes/instances/"+name:
 			fmt.Fprint(w, sandboxJSON(server, name, "DEPLOYED"))
 		case route == "POST /sbx/process":
+			execed = nil
 			_ = json.NewDecoder(r.Body).Decode(&execed)
 			fmt.Fprint(w, `{"name":"proc-1","status":"running","pid":"1","command":"exit 7"}`)
 		case route == "GET /sbx/process/proc-1":
@@ -137,11 +138,17 @@ func TestLifecycle(t *testing.T) {
 	if err != nil || result.ExitCode != 7 || result.Stdout != "hello" || result.Stderr != "oops" {
 		t.Fatalf("exec: %v %v", result, err)
 	}
-	if execed["command"] != "exit 7" || execed["keepAlive"] != true || execed["timeout"].(float64) < 50 || execed["workingDir"] != nil {
+	if execed["command"] != "exit 7" || execed["keepAlive"] != true || execed["timeout"].(float64) < 50 || execed["workingDir"] != nil || execed["env"] != nil {
 		t.Fatalf("exec request: %v", execed)
 	}
 	if _, err := p.ExecuteCommand(ctx, status, "exit 7", &command.Options{WorkingDirectory: "/work"}); err != nil || execed["workingDir"] != "/work" {
 		t.Fatalf("exec with working directory: %v %v", execed, err)
+	}
+	if _, err := p.ExecuteCommand(ctx, status, "exit 7", &command.Options{Env: map[string]string{"FOO": "bar"}}); err != nil {
+		t.Fatal(err)
+	}
+	if env, _ := execed["env"].(map[string]any); len(env) != 1 || env["FOO"] != "bar" || execed["workingDir"] != nil {
+		t.Fatalf("exec with env: %v", execed)
 	}
 	// No standby API: the workflow must not count the sandbox as suspended.
 	if err := p.Suspend(ctx, status); !errors.Is(err, errors.ErrUnsupported) {
@@ -154,7 +161,7 @@ func TestLifecycle(t *testing.T) {
 	if err := p.Stop(ctx, status); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 11 {
+	if len(calls) != 15 {
 		t.Fatalf("unexpected calls: %v", calls)
 	}
 	if _, _, err := p.Snapshot(ctx, status); !errors.Is(err, errors.ErrUnsupported) {

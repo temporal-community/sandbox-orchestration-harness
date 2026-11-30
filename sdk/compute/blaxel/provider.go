@@ -253,6 +253,9 @@ func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderS
 	if options != nil && options.WorkingDirectory != "" {
 		request.WorkingDir = blaxelsdk.String(options.WorkingDirectory)
 	}
+	if options != nil && len(options.Env) > 0 {
+		request.Env = options.Env
+	}
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := int64(time.Until(deadline).Seconds())
 		if remaining < 1 {

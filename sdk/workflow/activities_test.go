@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -53,7 +54,7 @@ func TestProviderErrorClassification(t *testing.T) {
 }
 
 func TestProviderErrorUnsupportedDetails(t *testing.T) {
-	refusal := compute.UnsupportedOption(compute.OperationCommand, "working_directory", "no working directory")
+	refusal := &compute.UnsupportedError{Operation: compute.OperationCommand, Options: []string{"working_directory"}, Reason: "no working directory"}
 	got := wrapProviderError(fmt.Errorf("agentcore: %w", refusal))
 	var app *temporal.ApplicationError
 	if !errors.As(got, &app) || app.Type() != compute.ErrorTypeUnsupported || !app.NonRetryable() {
@@ -63,7 +64,7 @@ func TestProviderErrorUnsupportedDetails(t *testing.T) {
 	if err := app.Details(&details); err != nil {
 		t.Fatalf("details: %v", err)
 	}
-	if want := *refusal.(*compute.UnsupportedError); details != want {
+	if want := *refusal; !reflect.DeepEqual(details, want) {
 		t.Fatalf("details = %+v, want %+v", details, want)
 	}
 }

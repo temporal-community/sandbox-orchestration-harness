@@ -284,6 +284,9 @@ func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.Provid
 	if options != nil && options.WorkingDirectory != "" {
 		config.Cwd = &options.WorkingDirectory
 	}
+	if options != nil && len(options.Env) > 0 {
+		config.Envs = options.Env
+	}
 	req := connect.NewRequest(&process.StartRequest{Process: config})
 	// envd authenticates via HTTP Basic auth with the sandbox user.
 	req.Header().Set("Authorization", envdBasicAuth("user"))
