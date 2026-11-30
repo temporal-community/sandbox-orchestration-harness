@@ -241,6 +241,9 @@ func (s *sandboxWorkflow) handleInit(ctx workflow.Context, inp SandboxInitInput)
 }
 
 func (s *sandboxWorkflow) validateExecuteCommand(inp SandboxExecuteCommandInput) error {
+	if err := inp.Options.Validate(); err != nil {
+		return temporal.NewApplicationError(err.Error(), "InvalidArgument")
+	}
 	if s.lifecycle == sandboxPending || s.lifecycle == sandboxFailed || s.lifecycle == sandboxDeleted {
 		return temporal.NewApplicationError("sandbox not initialized", "NotInitialized")
 	}
@@ -277,14 +280,17 @@ func (s *sandboxWorkflow) handleExecuteCommand(ctx workflow.Context, inp Sandbox
 			Options:  inp.Options,
 		},
 	).Get(ctx, &out)
+	s.startIdleTimer(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return out.Result, nil
+}
 
-	// Start an idle timer unless auto-suspend is disabled. If no further command
-	// arrives within effectiveIdleTimeout, the sandbox is automatically suspended.
+// startIdleTimer suspends the sandbox if no command arrives within effectiveIdleTimeout.
+func (s *sandboxWorkflow) startIdleTimer(ctx workflow.Context) {
 	if s.state.IdleTimeout == compute.NoIdleTimeout {
-		return out.Result, nil
+		return
 	}
 	workflow.Go(ctx, func(gCtx workflow.Context) {
 		timerCtx, cancel := workflow.WithCancel(gCtx)
@@ -300,8 +306,6 @@ func (s *sandboxWorkflow) handleExecuteCommand(ctx workflow.Context, inp Sandbox
 			}
 		}
 	})
-
-	return out.Result, nil
 }
 
 func (s *sandboxWorkflow) validateSuspend(_ struct{}) error {

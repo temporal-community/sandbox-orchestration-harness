@@ -19,13 +19,11 @@ func AsUnsupported(err error) (*compute.UnsupportedError, bool) {
 			return nil, false
 		}
 		if appErr.Type() == compute.ErrorTypeUnsupported {
-			details := &compute.UnsupportedError{Reason: appErr.Message()}
-			if appErr.HasDetails() {
-				if decodeErr := appErr.Details(details); decodeErr != nil {
-					details = &compute.UnsupportedError{Reason: appErr.Message()}
-				}
+			var details compute.UnsupportedError
+			if !appErr.HasDetails() || appErr.Details(&details) != nil {
+				details = compute.UnsupportedError{Reason: appErr.Message()}
 			}
-			return details, true
+			return &details, true
 		}
 		err = appErr
 	}

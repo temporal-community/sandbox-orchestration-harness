@@ -4,7 +4,12 @@ A Go example for running shell commands inside ephemeral, isolated compute envir
 
 ## v2 Development
 
-Version 2 of the Sandbox Orchestraion Harness is under active development on the main branch and may break compatibility with v1.
+Version 2 of the Sandbox Orchestration Harness is under active development on the main branch. It is a clean break from v1 and is not compatible with it:
+
+- Sandbox workflows started on v1 can't be replayed or continued by v2 Workers. Let them finish on v1 Workers.
+- Don't run v1 and v2 Workers on the same Task Queue. Use Worker Versioning to keep each sandbox workflow and its activities on the version that started it.
+- Workflow, update, activity and error payloads have changed. Callers must move to v2 at the same time as their Workers.
+
 For Version 1, please continue to use the [v1 branch](https://github.com/temporal-community/sandbox-orchestration-harness/tree/v1).
 
 ## Architecture

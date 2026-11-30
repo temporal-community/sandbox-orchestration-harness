@@ -8,9 +8,16 @@ import (
 	"go.temporal.io/sdk/temporal"
 )
 
+// encoded returns err as a worker receives it from the server.
+func encoded(err error) error {
+	converter := temporal.GetDefaultFailureConverter()
+	return converter.FailureToError(converter.ErrorToFailure(err))
+}
+
 func TestAsUnsupported(t *testing.T) {
 	want := compute.UnsupportedError{Operation: compute.OperationCommand, Option: "working_directory", Reason: "no working directory"}
 	refusal := temporal.NewNonRetryableApplicationError(want.Error(), compute.ErrorTypeUnsupported, nil, want)
+	noReason := compute.UnsupportedError{Operation: compute.OperationSnapshot}
 	for _, test := range []struct {
 		name string
 		err  error
@@ -19,6 +26,9 @@ func TestAsUnsupported(t *testing.T) {
 		{name: "direct", err: &want, want: &want},
 		{name: "application error", err: refusal, want: &want},
 		{name: "rewrapped by update", err: wrapUpdateError(refusal), want: &want},
+		{name: "encoded", err: encoded(refusal), want: &want},
+		{name: "encoded and rewrapped by update", err: encoded(wrapUpdateError(encoded(refusal))), want: &want},
+		{name: "encoded without reason", err: encoded(temporal.NewNonRetryableApplicationError(noReason.Error(), compute.ErrorTypeUnsupported, nil, noReason)), want: &noReason},
 		{name: "no details", err: temporal.NewNonRetryableApplicationError("refused", compute.ErrorTypeUnsupported, nil), want: &compute.UnsupportedError{Reason: "refused"}},
 		{name: "other type", err: temporal.NewNonRetryableApplicationError("gone", "SandboxNotFound", nil)},
 		{name: "plain error", err: errors.New("boom")},

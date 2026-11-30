@@ -206,13 +206,15 @@ func (a *sandboxActivities) SendSandboxDeleteSnapshot(ctx context.Context, input
 // is applied exactly once.
 //
 // If the error is already an ApplicationError (a domain error such as
-// "AlreadySuspended"), its type is preserved so callers can distinguish them.
+// "AlreadySuspended"), its type is preserved so callers can distinguish them,
+// and an Unsupported error keeps its details.
 // A NotFound error (sandbox workflow gone) is surfaced as "SandboxNotFound".
 // Any other error is wrapped under the generic "UpdateWorkflowFailure" type.
 func wrapUpdateError(err error) error {
 	var appErr *temporal.ApplicationError
 	if errors.As(err, &appErr) {
-		if unsupported, ok := AsUnsupported(appErr); ok {
+		if appErr.Type() == compute.ErrorTypeUnsupported {
+			unsupported, _ := AsUnsupported(appErr)
 			return temporal.NewNonRetryableApplicationError(appErr.Message(), appErr.Type(), appErr, *unsupported)
 		}
 		return temporal.NewNonRetryableApplicationError(appErr.Message(), appErr.Type(), appErr)

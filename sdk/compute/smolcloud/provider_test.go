@@ -3,6 +3,7 @@ package smolcloud
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 )
 
@@ -436,5 +438,13 @@ func TestRestoreRequestsNetworkPolicy(t *testing.T) {
 	}
 	if !instance.(*provider).sameNetwork(policy) {
 		t.Fatalf("restore policy missing: %+v", policy)
+	}
+}
+
+func TestExecuteCommandRefusesWorkingDirectory(t *testing.T) {
+	_, err := (&provider{}).ExecuteCommand(context.Background(), &compute.ProviderStatus{}, "ls", &command.Options{WorkingDirectory: "/work"})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || unsupported.Option != "working_directory" {
+		t.Fatalf("err = %v, want unsupported working_directory", err)
 	}
 }
