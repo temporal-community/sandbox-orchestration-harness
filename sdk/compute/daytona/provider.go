@@ -111,6 +111,9 @@ func (p *daytonaProvider) DeleteSnapshot(_ context.Context, _ *compute.ProviderS
 }
 
 func (p *daytonaProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
+	if err := compute.RefuseCommandOptions(options, compute.ProviderTypeDaytona, command.OptionStdin); err != nil {
+		return nil, err
+	}
 	sandbox, err := p.client.Get(ctx, status.InstanceID)
 	if err != nil {
 		return nil, fmt.Errorf("daytona: get sandbox: %w", err)

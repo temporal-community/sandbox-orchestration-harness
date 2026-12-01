@@ -121,7 +121,7 @@ type ExecuteCommandOutput struct {
 }
 
 func ExecuteCommand(ctx context.Context, input ExecuteCommandInput) (ExecuteCommandOutput, error) {
-	provider, err := validateAndLookupProvider(input.Provider, compute.OperationCommand, input.Status)
+	provider, err := validateAndLookupProvider(input.Provider, compute.OperationExec, input.Status)
 	if err != nil {
 		return ExecuteCommandOutput{}, err
 	}

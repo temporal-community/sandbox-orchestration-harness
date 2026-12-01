@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -150,6 +151,12 @@ func WithEnv(env map[string]string) ExecuteCommandOption {
 		}
 		maps.Copy(opts.Env, env)
 	}
+}
+
+// WithStdin writes data to the command's stdin and then closes stdin.
+// The data is stored in workflow history, so encrypt payloads with a codec before passing secrets.
+func WithStdin(data []byte) ExecuteCommandOption {
+	return func(c *executeCommandConfig) { c.commandOptions().Stdin = bytes.Clone(data) }
 }
 
 // SandboxOption is a functional option for NewSandbox.

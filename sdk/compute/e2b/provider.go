@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -17,6 +18,7 @@ import (
 	"github.com/e2b-dev/infra/packages/shared/pkg/consts"
 	"github.com/e2b-dev/infra/packages/shared/pkg/grpc/envd/process"
 	"github.com/e2b-dev/infra/packages/shared/pkg/grpc/envd/process/processconnect"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
@@ -296,7 +298,12 @@ func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.Provid
 	if options != nil && len(options.Env) > 0 {
 		config.Envs = options.Env
 	}
-	req := connect.NewRequest(&process.StartRequest{Process: config})
+	start := &process.StartRequest{Process: config}
+	sendStdin := options != nil && options.Stdin != nil
+	if sendStdin {
+		start.Stdin = proto.Bool(true)
+	}
+	req := connect.NewRequest(start)
 	// envd authenticates via HTTP Basic auth with the sandbox user.
 	req.Header().Set("Authorization", envdBasicAuth("user"))
 
@@ -309,10 +316,19 @@ func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.Provid
 	var stdout, stderr strings.Builder
 	var exitCode int32
 
+	// Stdin is sent from a goroutine so a command that fills its output pipe while reading input can't deadlock.
+	stdinCtx, cancelStdin := context.WithCancel(ctx)
+	defer cancelStdin()
+	var stdinDone chan error
+
 	for stream.Receive() {
 		event := stream.Msg().GetEvent()
 		if event == nil {
 			continue
+		}
+		if started := event.GetStart(); started != nil && sendStdin && stdinDone == nil {
+			stdinDone = make(chan error, 1)
+			go func(pid uint32) { stdinDone <- writeStdin(stdinCtx, client, pid, options.Stdin) }(started.GetPid())
 		}
 		if d := event.GetData(); d != nil {
 			stdout.Write(d.GetStdout())
@@ -325,12 +341,43 @@ func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.Provid
 	if err := stream.Err(); err != nil {
 		return nil, fmt.Errorf("e2b: process stream: %w", err)
 	}
+	if stdinDone != nil {
+		// The process has ended, so a send still in flight is moot.
+		cancelStdin()
+		if err := <-stdinDone; err != nil && !errors.Is(err, context.Canceled) && connect.CodeOf(err) != connect.CodeNotFound {
+			return nil, fmt.Errorf("e2b: send stdin: %w", err)
+		}
+	}
 
 	return &compute.CommandResult{
 		Stdout:   stdout.String(),
 		Stderr:   stderr.String(),
 		ExitCode: exitCode,
 	}, nil
+}
+
+// stdinChunkBytes keeps each SendInput message small.
+const stdinChunkBytes = 64 << 10
+
+// writeStdin sends data to the process with the given PID and then closes its stdin.
+func writeStdin(ctx context.Context, client processconnect.ProcessClient, pid uint32, data []byte) error {
+	selector := &process.ProcessSelector{Selector: &process.ProcessSelector_Pid{Pid: pid}}
+	for len(data) > 0 {
+		n := min(len(data), stdinChunkBytes)
+		req := connect.NewRequest(&process.SendInputRequest{
+			Process: selector,
+			Input:   &process.ProcessInput{Input: &process.ProcessInput_Stdin{Stdin: data[:n]}},
+		})
+		req.Header().Set("Authorization", envdBasicAuth("user"))
+		if _, err := client.SendInput(ctx, req); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	req := connect.NewRequest(&process.CloseStdinRequest{Process: selector})
+	req.Header().Set("Authorization", envdBasicAuth("user"))
+	_, err := client.CloseStdin(ctx, req)
+	return err
 }
 
 func parseInstanceID(instanceID string) (sandboxID, clientID string, err error) {

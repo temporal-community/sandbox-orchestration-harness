@@ -332,3 +332,17 @@ func TestExecuteCommandRefusesEnv(t *testing.T) {
 		t.Errorf("calls = %v, want none", runner.Calls())
 	}
 }
+
+func TestExecuteCommandRefusesStdin(t *testing.T) {
+	runner := craftingtest.NewRunner()
+	p := testProvider(t, runner, nil)
+
+	_, err := p.ExecuteCommand(context.Background(), &compute.ProviderStatus{InstanceID: "lab/tsp-abc"}, "ls", &command.Options{Stdin: []byte("in")})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"stdin"}) {
+		t.Fatalf("err = %v, want unsupported stdin", err)
+	}
+	if len(runner.Calls()) != 0 {
+		t.Errorf("calls = %v, want none", runner.Calls())
+	}
+}

@@ -14,13 +14,18 @@ import (
 const (
 	OptionWorkingDirectory = "working_directory"
 	OptionEnv              = "env"
+	OptionStdin            = "stdin"
 )
+
+// MaxStdinBytes is the largest stdin payload.
+const MaxStdinBytes = 1 << 20
 
 var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 type Options struct {
 	WorkingDirectory string            `json:"working_directory,omitempty"`
 	Env              map[string]string `json:"env,omitempty"`
+	Stdin            []byte            `json:"stdin,omitzero"` // omitzero keeps "send empty bytes" and "don't send anything" distinct
 }
 
 // Set returns the names of the options that are set.
@@ -34,6 +39,9 @@ func (o *Options) Set() []string {
 	}
 	if len(o.Env) > 0 {
 		names = append(names, OptionEnv)
+	}
+	if o.Stdin != nil {
+		names = append(names, OptionStdin)
 	}
 	return names
 }
@@ -58,6 +66,9 @@ func (o *Options) Validate() error {
 		if err := validateText("env value for "+key, o.Env[key]); err != nil {
 			return err
 		}
+	}
+	if len(o.Stdin) > MaxStdinBytes {
+		return fmt.Errorf("stdin is %d bytes, over the %d byte limit", len(o.Stdin), MaxStdinBytes)
 	}
 	return nil
 }

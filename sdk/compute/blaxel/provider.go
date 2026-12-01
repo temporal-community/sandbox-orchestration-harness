@@ -242,6 +242,9 @@ func (p *provider) DeleteSnapshot(ctx context.Context, snapshot *compute.Provide
 
 func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (_ *compute.CommandResult, err error) {
 	defer finalClientError(&err)
+	if err = compute.RefuseCommandOptions(options, providerType, command.OptionStdin); err != nil {
+		return nil, err
+	}
 	name, err := instanceName(status)
 	if err != nil {
 		return nil, err

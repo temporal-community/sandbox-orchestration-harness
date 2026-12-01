@@ -457,3 +457,11 @@ func TestExecuteCommandRefusesEnv(t *testing.T) {
 		t.Fatalf("err = %v, want unsupported env", err)
 	}
 }
+
+func TestExecuteCommandRefusesStdin(t *testing.T) {
+	_, err := (&provider{}).ExecuteCommand(context.Background(), &compute.ProviderStatus{}, "ls", &command.Options{Stdin: []byte("in")})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"stdin"}) {
+		t.Fatalf("err = %v, want unsupported stdin", err)
+	}
+}

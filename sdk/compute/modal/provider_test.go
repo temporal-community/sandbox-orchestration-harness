@@ -1,8 +1,12 @@
 package modal
 
 import (
+	"errors"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestParseLifetime(t *testing.T) {
@@ -22,6 +26,22 @@ func TestParseLifetime(t *testing.T) {
 		got, err := parseLifetime(test.value)
 		if (err == nil) != test.valid || got != test.want {
 			t.Errorf("parseLifetime(%q) = %v, %v; want %v, valid %v", test.value, got, err, test.want, test.valid)
+		}
+	}
+}
+
+func TestExitedEarly(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		want bool
+	}{
+		{err: status.Error(codes.FailedPrecondition, "exited"), want: true},
+		{err: status.Error(codes.Aborted, "exited"), want: true},
+		{err: status.Error(codes.Unavailable, "down")},
+		{err: errors.New("plain")},
+	} {
+		if got := exitedEarly(test.err); got != test.want {
+			t.Errorf("exitedEarly(%v) = %v, want %v", test.err, got, test.want)
 		}
 	}
 }

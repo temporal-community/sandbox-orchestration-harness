@@ -10,6 +10,8 @@ import (
 	modal "github.com/modal-labs/modal-client/go"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func init() {
@@ -162,6 +164,11 @@ func (p *modalProvider) ExecuteCommand(ctx context.Context, status *compute.Prov
 	if err != nil {
 		return nil, fmt.Errorf("modal: exec command: %w", err)
 	}
+	if options != nil && options.Stdin != nil {
+		if err := writeStdin(proc.Stdin, options.Stdin); err != nil && !exitedEarly(err) {
+			return nil, fmt.Errorf("modal: write stdin: %w", err)
+		}
+	}
 	stdout, err := io.ReadAll(proc.Stdout)
 	if err != nil {
 		return nil, fmt.Errorf("modal: read stdout: %w", err)
@@ -179,4 +186,20 @@ func (p *modalProvider) ExecuteCommand(ctx context.Context, status *compute.Prov
 		Stderr:   string(stderr),
 		ExitCode: int32(exitCode),
 	}, nil
+}
+
+// writeStdin writes data to stdin, if any, and then closes it.
+func writeStdin(stdin io.WriteCloser, data []byte) error {
+	if len(data) > 0 {
+		if _, err := stdin.Write(data); err != nil {
+			return err
+		}
+	}
+	return stdin.Close()
+}
+
+// exitedEarly reports a stdin error from a command that exited without reading all its input, as Modal's own SDK classifies it.
+func exitedEarly(err error) bool {
+	c := status.Code(err)
+	return c == codes.FailedPrecondition || c == codes.Aborted
 }

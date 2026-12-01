@@ -156,6 +156,7 @@ func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderS
 	if options != nil {
 		request.WorkingDir = options.WorkingDirectory
 		request.Env = options.Env
+		request.Stdin = options.Stdin != nil
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline).Truncate(time.Second)
@@ -172,9 +173,17 @@ func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderS
 	// Start the command and poll it rather than holding one request open: the
 	// edge ends long requests, and process status responses truncate output,
 	// so the output is read from the logs afterwards.
-	command, err := startOnce(ctx, processes, request)
+	command, started, err := startOnce(ctx, processes, request)
 	if err != nil {
 		return nil, fmt.Errorf("baseten: execute command: %w", err)
+	}
+	// A process found already started is not written to again.
+	if started && request.Stdin {
+		if err := writeStdin(ctx, processes, command, options.Stdin); err != nil {
+			// The command would wait for input that a retry won't send.
+			_ = processes.Kill(context.WithoutCancel(ctx), sandbox.ProcessKillOptions{Identifier: command})
+			return nil, fmt.Errorf("baseten: send stdin: %w", err)
+		}
 	}
 	// Wait rides out transient errors itself until the activity's deadline.
 	process, err := processes.Wait(ctx, sandbox.ProcessWaitOptions{Identifier: command, Timeout: -1, PollInterval: 250 * time.Millisecond})
@@ -205,18 +214,29 @@ func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderS
 	return result, nil
 }
 
-// startOnce starts the command once per activity and returns its process name.
+// writeStdin writes data to the named process, if any, and closes its stdin.
+func writeStdin(ctx context.Context, processes *sandbox.ProcessService, name string, data []byte) error {
+	if len(data) > 0 {
+		if err := processes.WriteStdin(ctx, sandbox.ProcessWriteStdinOptions{Identifier: name, Data: data}); err != nil {
+			return err
+		}
+	}
+	return processes.CloseStdin(ctx, sandbox.ProcessCloseStdinOptions{Identifier: name})
+}
+
+// startOnce starts the command once per activity and returns its process name
+// and whether this call started it.
 // Every attempt of an activity names its process alike, so an attempt that
 // follows a lost response, a failed poll or a worker restart waits for the
 // command an earlier attempt started rather than run it again. Outside an
 // activity the sandbox names the process.
-func startOnce(ctx context.Context, processes *sandbox.ProcessService, request sandbox.ProcessExecOptions) (string, error) {
+func startOnce(ctx context.Context, processes *sandbox.ProcessService, request sandbox.ProcessExecOptions) (string, bool, error) {
 	if !activity.IsActivity(ctx) {
 		process, err := processes.Exec(ctx, request)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
-		return process.Name, nil
+		return process.Name, true, nil
 	}
 	info := activity.GetInfo(ctx)
 	sum := sha256.Sum256([]byte(strings.Join([]string{info.WorkflowExecution.ID, info.WorkflowExecution.RunID, info.ActivityID, info.ActivityRunID}, "\x00")))
@@ -225,18 +245,18 @@ func startOnce(ctx context.Context, processes *sandbox.ProcessService, request s
 		// The sandbox would start a second process under the name of one that
 		// has exited, so look for it first.
 		if _, err := processes.Get(ctx, sandbox.ProcessGetOptions{Identifier: request.Name}); !isStatus(err, http.StatusNotFound) {
-			return request.Name, err
+			return request.Name, false, err
 		}
 		// Exec sends the request once: the command may have side effects even
 		// when its response is lost.
 		_, err := processes.Exec(ctx, request)
 		if err == nil || !transient(err) {
-			return request.Name, err
+			return request.Name, err == nil, err
 		}
 		// The command may have started before its response was lost.
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", false, ctx.Err()
 		case <-time.After(delay):
 		}
 	}

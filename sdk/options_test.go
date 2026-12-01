@@ -22,6 +22,21 @@ func TestWithEnvMergesAndCopies(t *testing.T) {
 	}
 }
 
+func TestWithStdinCopies(t *testing.T) {
+	data := []byte("abc")
+	var c executeCommandConfig
+	WithStdin(data)(&c)
+	data[0] = 'x'
+	if string(c.options.Stdin) != "abc" {
+		t.Fatalf("stdin = %q, want abc", c.options.Stdin)
+	}
+	var empty executeCommandConfig
+	WithStdin([]byte{})(&empty)
+	if empty.options.Stdin == nil {
+		t.Fatal("empty stdin became nil")
+	}
+}
+
 func TestExecuteCommandRejectsInvalidOptionsBeforeScheduling(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()

@@ -54,7 +54,7 @@ func TestProviderErrorClassification(t *testing.T) {
 }
 
 func TestProviderErrorUnsupportedDetails(t *testing.T) {
-	refusal := &compute.UnsupportedError{Operation: compute.OperationCommand, Options: []string{"working_directory"}, Reason: "no working directory"}
+	refusal := &compute.UnsupportedError{Operation: compute.OperationExec, Options: []string{"working_directory"}, Reason: "no working directory"}
 	got := wrapProviderError(fmt.Errorf("agentcore: %w", refusal))
 	var app *temporal.ApplicationError
 	if !errors.As(got, &app) || app.Type() != compute.ErrorTypeUnsupported || !app.NonRetryable() {

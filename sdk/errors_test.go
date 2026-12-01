@@ -16,7 +16,7 @@ func encoded(err error) error {
 }
 
 func TestAsUnsupported(t *testing.T) {
-	want := compute.UnsupportedError{Operation: compute.OperationCommand, Options: []string{"working_directory"}, Reason: "no working directory"}
+	want := compute.UnsupportedError{Operation: compute.OperationExec, Options: []string{"working_directory"}, Reason: "no working directory"}
 	refusal := temporal.NewNonRetryableApplicationError(want.Error(), compute.ErrorTypeUnsupported, nil, want)
 	noReason := compute.UnsupportedError{Operation: compute.OperationSnapshot}
 	for _, test := range []struct {

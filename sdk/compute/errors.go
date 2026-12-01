@@ -18,6 +18,8 @@ type UnsupportedError struct {
 	Operation Operation `json:"operation,omitempty"`
 	// Options are the refused options' names, such as "working_directory".
 	Options []string `json:"options,omitempty"`
+	// Provider is the provider that refused.
+	Provider ProviderType `json:"provider,omitempty"`
 	// Reason explains the refusal.
 	Reason string `json:"reason,omitempty"`
 }
@@ -38,6 +40,9 @@ func (e *UnsupportedError) Error() string {
 	default:
 		msg = "not supported"
 	}
+	if e.Provider != "" {
+		msg += " by " + string(e.Provider)
+	}
 	if e.Reason != "" {
 		msg += ": " + e.Reason
 	}
@@ -50,7 +55,7 @@ func (e *UnsupportedError) Is(target error) bool {
 }
 
 // RefuseCommandOptions returns an UnsupportedError naming every option in refused that options sets, or nil.
-func RefuseCommandOptions(options *command.Options, reason string, refused ...string) error {
+func RefuseCommandOptions(options *command.Options, provider ProviderType, refused ...string) error {
 	var names []string
 	for _, name := range options.Set() {
 		if slices.Contains(refused, name) {
@@ -60,5 +65,5 @@ func RefuseCommandOptions(options *command.Options, reason string, refused ...st
 	if len(names) == 0 {
 		return nil
 	}
-	return &UnsupportedError{Operation: OperationCommand, Options: names, Reason: reason}
+	return &UnsupportedError{Operation: OperationExec, Options: names, Provider: provider}
 }

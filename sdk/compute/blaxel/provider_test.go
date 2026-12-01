@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -547,5 +548,13 @@ func TestInvalidConfigAndCredentialIsolation(t *testing.T) {
 	}
 	if _, err := p.Start(context.Background(), ""); err == nil {
 		t.Fatal("empty task queue accepted")
+	}
+}
+
+func TestExecuteCommandRefusesStdin(t *testing.T) {
+	_, err := (&provider{}).ExecuteCommand(context.Background(), &compute.ProviderStatus{}, "ls", &command.Options{Stdin: []byte("in")})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"stdin"}) {
+		t.Fatalf("err = %v, want unsupported stdin", err)
 	}
 }

@@ -189,7 +189,7 @@ func (p *provider) DeleteSnapshot(ctx context.Context, snapshot *compute.Provide
 // An error is reserved for the case where the command could not be run at all,
 // which Temporal's activity retries then handle.
 func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
-	if err := compute.RefuseCommandOptions(options, "crafting exec has no option to set them", command.OptionEnv); err != nil {
+	if err := compute.RefuseCommandOptions(options, compute.ProviderTypeCrafting, command.OptionEnv, command.OptionStdin); err != nil {
 		return nil, err
 	}
 	ref, err := p.target(status)

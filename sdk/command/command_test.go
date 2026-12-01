@@ -1,6 +1,10 @@
 package command
 
-import "testing"
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+)
 
 func TestValidate(t *testing.T) {
 	for _, test := range []struct {
@@ -22,9 +26,37 @@ func TestValidate(t *testing.T) {
 		{options: &Options{Env: map[string]string{"FOO": "a=b\nc", "lower_case": "x"}}, valid: true},
 		{options: &Options{Env: map[string]string{"FOO": "\xff"}}},
 		{options: &Options{WorkingDirectory: "/w\xff"}},
+		{options: &Options{Stdin: []byte{}}, valid: true},
+		{options: &Options{Stdin: make([]byte, MaxStdinBytes)}, valid: true},
+		{options: &Options{Stdin: make([]byte, MaxStdinBytes+1)}},
 	} {
 		if err := test.options.Validate(); (err == nil) != test.valid {
 			t.Errorf("Validate(%+v) = %v, want valid %v", test.options, err, test.valid)
+		}
+	}
+}
+
+func TestSetIncludesEmptyStdin(t *testing.T) {
+	if got := (&Options{Stdin: []byte{}}).Set(); !slices.Equal(got, []string{OptionStdin}) {
+		t.Fatalf("Set() = %v, want [stdin]", got)
+	}
+	if got := (&Options{}).Set(); len(got) != 0 {
+		t.Fatalf("Set() = %v, want none", got)
+	}
+}
+
+func TestStdinSurvivesJSON(t *testing.T) {
+	for _, stdin := range [][]byte{nil, {}, {0, 0xff, '\n'}} {
+		data, err := json.Marshal(&Options{Stdin: stdin})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got Options
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if (got.Stdin == nil) != (stdin == nil) || !slices.Equal(got.Stdin, stdin) {
+			t.Errorf("stdin %v round-tripped to %v (%s)", stdin, got.Stdin, data)
 		}
 	}
 }
