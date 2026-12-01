@@ -82,6 +82,37 @@ sandbox.NewSandbox(ctx, provider,
 )
 ```
 
+### Command options
+
+```go
+result, err := sbx.ExecuteCommand(ctx, "make test",
+    sandbox.WithWorkingDirectory("/workspace/app"),   // run in this directory instead of the provider's default
+    sandbox.WithEnv(map[string]string{"CI": "true"}), // add to the sandbox's own environment
+    sandbox.WithStdin([]byte("y\n")),                 // write to stdin, then close it
+)
+```
+
+Each provider either honors an option or refuses it; none are ignored. See [Command option support](#command-option-support) for which providers honor which options.
+
+Options are checked before anything is sent to the sandbox. An invalid option fails with a non-retryable `ApplicationError` of type `InvalidArgument`:
+
+- The working directory must be an absolute path.
+- Environment variable names must match `^[A-Za-z_][A-Za-z0-9_]*$`.
+- The working directory and environment values must be valid UTF-8 without NUL bytes.
+- Stdin is limited to 1 MiB (`command.MaxStdinBytes`). Larger payloads should use the (forthcoming) Process API. An empty slice closes stdin without writing to it.
+
+A provider that can't honor an option fails the command with a non-retryable `ApplicationError` of type `Unsupported` (`compute.ErrorTypeUnsupported`), before the command runs. `sandbox.AsUnsupported` returns its details:
+
+```go
+result, err := sbx.ExecuteCommand(ctx, "make test", sandbox.WithStdin(input))
+if details, ok := sandbox.AsUnsupported(err); ok {
+    // details.Operation is compute.OperationExec, details.Options is []string{"stdin"},
+    // and details.Provider names the provider that refused.
+}
+```
+
+_Important:_ Environment values and stdin are stored in the workflow history of both the calling workflow and the sandbox workflow. To pass secrets, encrypt payloads with a [payload codec](https://docs.temporal.io/payload-codec).
+
 ### Suspend and resume
 
 ```go
@@ -168,6 +199,30 @@ Providers without native Suspend/Resume (Modal, GKE) automatically get suspend s
 
 ¶ Blaxel snapshots are in private preview and must be enabled for the workspace. In workspaces without them, `Snapshot`, `StartFromSnapshot` and `DeleteSnapshot` return `ErrUnsupported`.
 
+### Command option support
+
+✓ means the provider passes the option to its own API. A blank cell means the provider refuses the option with an `Unsupported` error. Future versions
+of this harness will add the option to emulate unsupported options when possible.
+
+| Provider            | Working directory | Env | Stdin |
+| ------------------- | :---------------: | :-: | :---: |
+| Crafting            |        ✓\*        |     |       |
+| Smol Machines Cloud |                   |     |       |
+| E2B                 |         ✓         |  ✓  |   ✓   |
+| Daytona             |         ✓         |  ✓  |       |
+| AgentCore Runtime   |                   |     |       |
+| Modal               |         ✓         |  ✓  |   ✓   |
+| GKE Agent Sandbox   |                   |     |       |
+| Blaxel              |         ✓         |  ✓  |       |
+| Baseten Sandboxes   |         ✓         |  ✓  |   ✓   |
+
+\* A command's working directory overrides the provider's configured `exec-dir`.
+
+#### Notes
+
+- GKE gains working directory and env support with the agent-sandbox v1.0 client. This is a non-trivial upgrade to the currently-used version and will land in a future update.
+- Blaxel's per-sandbox HTTP API supports stdin, however the SDK has no corresponding method. Until it does stdin will remain unspported here.
+
 ### Provider configuration
 
 **Smol Machines Cloud** — `compute.ProviderTypeSmolCloud`
@@ -247,7 +302,7 @@ The provider is a thin adapter over [`crafting-demo/lightweight-go-client`](http
 | `use-pool`                                      | Claim from a Sandbox Pool for faster starts (default: `auto`)                                                                         |
 | `snapshot-base`                                 | Also capture the workspace root filesystem (default: `false`)                                                                         |
 | `home-includes` / `home-excludes`               | Paths captured in a home snapshot (default: all of `$HOME`)                                                                           |
-| `exec-uid` / `exec-dir`                         | Identity and working directory for commands (default: uid 1000)                                                                       |
+| `exec-uid` / `exec-dir`                         | Identity and default working directory for commands (default: uid 1000); `WithWorkingDirectory` overrides the directory               |
 | `token` / `config-dir`                          | Service-account token and isolated CLI state. Omit `token` when the worker runs inside a Crafting sandbox and already has credentials |
 
 `sdk/compute/crafting/agent-sandbox.yaml` is a reference template with a workspace and a Postgres dependency. Create it once per organization:
@@ -412,6 +467,7 @@ to `compute.ProviderTypeBaseten` with `"image": "baseten/base-image:latest"`.
 
 1. Create a package under `sdk/compute/<name>/`.
 2. Implement `compute.Provider`. Return `errors.ErrUnsupported` for unimplemented operations.
+   In `ExecuteCommand`, pass each option in `command.Options` to the provider's API, or refuse it before contacting the provider with `compute.RefuseCommandOptions(options, myType, command.OptionStdin, ...)`. Never ignore an option.
 3. Call `compute.Register(myType, constructor)` in an `init()` function.
 4. Blank-import the package wherever you register workers.
 
