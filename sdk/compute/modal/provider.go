@@ -25,17 +25,37 @@ func newModalProvider(config map[string]string) (compute.Provider, error) {
 	if appName == "" {
 		appName = "temporal-sandbox-example"
 	}
+	lifetime, err := parseLifetime(config["lifetime"])
+	if err != nil {
+		return nil, err
+	}
 	client, err := modal.NewClient()
 	if err != nil {
 		return nil, fmt.Errorf("modal: create client: %w", err)
 	}
-	return &modalProvider{client: client, image: image, appName: appName}, nil
+	return &modalProvider{client: client, image: image, appName: appName, lifetime: lifetime}, nil
+}
+
+// defaultLifetime is the sandbox lifetime used when the config sets none; Modal's own default is 5 minutes.
+const defaultLifetime = 24 * time.Hour
+
+// parseLifetime reads the sandbox's maximum lifetime as a Go duration in whole seconds.
+func parseLifetime(value string) (time.Duration, error) {
+	if value == "" {
+		return defaultLifetime, nil
+	}
+	lifetime, err := time.ParseDuration(value)
+	if err != nil || lifetime < time.Second || lifetime%time.Second != 0 {
+		return 0, fmt.Errorf("modal: invalid lifetime %q: want a whole number of seconds such as 24h or 90m", value)
+	}
+	return lifetime, nil
 }
 
 type modalProvider struct {
-	client  *modal.Client
-	image   string
-	appName string
+	client   *modal.Client
+	image    string
+	appName  string
+	lifetime time.Duration
 }
 
 func (p *modalProvider) Start(ctx context.Context, taskQueueName string) (*compute.ProviderStatus, error) {
@@ -45,7 +65,8 @@ func (p *modalProvider) Start(ctx context.Context, taskQueueName string) (*compu
 	}
 	img := p.client.Images.FromRegistry(p.image, nil)
 	sb, err := p.client.Sandboxes.Create(ctx, app, img, &modal.SandboxCreateParams{
-		Env: map[string]string{"TEMPORAL_TASK_QUEUE": taskQueueName},
+		Env:     map[string]string{"TEMPORAL_TASK_QUEUE": taskQueueName},
+		Timeout: p.lifetime,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("modal: create sandbox: %w", err)
@@ -102,7 +123,8 @@ func (p *modalProvider) StartFromSnapshot(ctx context.Context, taskQueueName str
 		return nil, fmt.Errorf("modal: get snapshot image: %w", err)
 	}
 	sb, err := p.client.Sandboxes.Create(ctx, app, img, &modal.SandboxCreateParams{
-		Env: map[string]string{"TEMPORAL_TASK_QUEUE": taskQueueName},
+		Env:     map[string]string{"TEMPORAL_TASK_QUEUE": taskQueueName},
+		Timeout: p.lifetime,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("modal: create sandbox from snapshot: %w", err)

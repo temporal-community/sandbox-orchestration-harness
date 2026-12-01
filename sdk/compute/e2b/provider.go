@@ -7,10 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/e2b-dev/infra/packages/shared/pkg/consts"
@@ -33,7 +34,7 @@ const (
 type e2bProvider struct {
 	apiKey     string
 	templateID string
-	timeout    int32
+	lifetime   int32
 	httpClient *http.Client
 }
 
@@ -48,21 +49,29 @@ func newE2BProvider(config map[string]string) (compute.Provider, error) {
 		return nil, fmt.Errorf("e2b: template-id required")
 	}
 
-	timeout := int32(3600)
-	if t := config["timeout"]; t != "" {
-		v, err := strconv.ParseInt(t, 10, 32)
-		if err != nil {
-			return nil, fmt.Errorf("e2b: invalid timeout: %w", err)
-		}
-		timeout = int32(v)
+	lifetime, err := parseLifetime(config["lifetime"])
+	if err != nil {
+		return nil, err
 	}
 
 	return &e2bProvider{
 		apiKey:     apiKey,
 		templateID: templateID,
-		timeout:    timeout,
+		lifetime:   lifetime,
 		httpClient: &http.Client{},
 	}, nil
+}
+
+// parseLifetime reads the sandbox's maximum lifetime as a Go duration, returned in whole seconds.
+func parseLifetime(value string) (int32, error) {
+	if value == "" {
+		return int32(time.Hour / time.Second), nil
+	}
+	lifetime, err := time.ParseDuration(value)
+	if err != nil || lifetime < time.Second || lifetime%time.Second != 0 || lifetime/time.Second > math.MaxInt32 {
+		return 0, fmt.Errorf("e2b: invalid lifetime %q: want a whole number of seconds such as 1h or 90m", value)
+	}
+	return int32(lifetime / time.Second), nil
 }
 
 type sandboxCreateRequestAutoResume struct {
@@ -91,7 +100,7 @@ func (p *e2bProvider) Start(ctx context.Context, taskQueueName string) (*compute
 	body, err := json.Marshal(sandboxCreateRequest{
 		TemplateID: p.templateID,
 		EnvVars:    map[string]string{"TEMPORAL_TASK_QUEUE": taskQueueName},
-		Timeout:    p.timeout,
+		Timeout:    p.lifetime,
 		AutoPause:  false,
 		AutoResume: sandboxCreateRequestAutoResume{Enabled: true},
 	})
@@ -220,7 +229,7 @@ func (p *e2bProvider) StartFromSnapshot(ctx context.Context, taskQueueName strin
 	body, err := json.Marshal(sandboxCreateRequest{
 		TemplateID: snapshot.SnapshotID,
 		EnvVars:    map[string]string{"TEMPORAL_TASK_QUEUE": taskQueueName},
-		Timeout:    p.timeout,
+		Timeout:    p.lifetime,
 		AutoResume: sandboxCreateRequestAutoResume{Enabled: true},
 	})
 	if err != nil {

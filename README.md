@@ -268,7 +268,7 @@ export SANDBOX_PROVIDER_CONFIG='{"template":"agent-sandbox","workspace":"dev","d
 | Key           | Description                                                  |
 | ------------- | ------------------------------------------------------------ |
 | `template-id` | E2B sandbox template ID. API key is read from `E2B_API_KEY`. |
-| `timeout`     | Sandbox timeout in seconds (default: 3600)                   |
+| `lifetime`    | Sandbox maximum lifetime as a Go duration (default: `1h`)    |
 
 **Daytona** — `compute.ProviderTypeDaytona`
 
@@ -285,10 +285,11 @@ export SANDBOX_PROVIDER_CONFIG='{"template":"agent-sandbox","workspace":"dev","d
 
 **Modal** — `compute.ProviderTypeModal`
 
-| Key        | Description                                          |
-| ---------- | ---------------------------------------------------- |
-| `image`    | Container image reference (required)                 |
-| `app-name` | Modal app name (default: `temporal-sandbox-example`) |
+| Key        | Description                                                                     |
+| ---------- | ------------------------------------------------------------------------------- |
+| `image`    | Container image reference (required)                                            |
+| `app-name` | Modal app name (default: `temporal-sandbox-example`)                            |
+| `lifetime` | Sandbox maximum lifetime as a Go duration (default: `24h`; Modal's own is `5m`) |
 
 **GKE Agent Sandbox** — `compute.ProviderTypeGKEAgentSandbox`
 
