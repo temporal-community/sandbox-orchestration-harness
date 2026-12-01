@@ -3,6 +3,7 @@ package sandbox
 import (
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 
 	"go.temporal.io/sdk/temporal"
@@ -34,6 +35,21 @@ func TestWithStdinCopies(t *testing.T) {
 	WithStdin([]byte{})(&empty)
 	if empty.options.Stdin == nil {
 		t.Fatal("empty stdin became nil")
+	}
+}
+
+func TestWithArgs(t *testing.T) {
+	args := []string{"a"}
+	var c executeCommandConfig
+	WithArgs(args...)(&c)
+	args[0] = "x"
+	if !slices.Equal(c.options.Args, []string{"a"}) {
+		t.Fatalf("args = %q, want [a]", c.options.Args)
+	}
+	var empty executeCommandConfig
+	WithArgs()(&empty)
+	if empty.options.Args == nil {
+		t.Fatal("empty args became nil")
 	}
 }
 

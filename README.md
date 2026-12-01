@@ -90,6 +90,9 @@ result, err := sbx.ExecuteCommand(ctx, "make test",
     sandbox.WithEnv(map[string]string{"CI": "true"}), // add to the sandbox's own environment
     sandbox.WithStdin([]byte("y\n")),                 // write to stdin, then close it
 )
+
+// Run a program directly, without a shell; the command is the program and each argument is passed as-is.
+result, err = sbx.ExecuteCommand(ctx, "grep", sandbox.WithArgs("-r", "TODO: fix $HOME", "src"))
 ```
 
 Each provider either honors an option or refuses it; none are ignored. See [Command option support](#command-option-support) for which providers honor which options.
@@ -98,7 +101,7 @@ Options are checked before anything is sent to the sandbox. An invalid option fa
 
 - The working directory must be an absolute path.
 - Environment variable names must match `^[A-Za-z_][A-Za-z0-9_]*$`.
-- The working directory and environment values must be valid UTF-8 without NUL bytes.
+- The working directory, environment values and arguments must be valid UTF-8 without NUL bytes.
 - Stdin is limited to 1 MiB (`command.MaxStdinBytes`). Larger payloads should use the (forthcoming) Process API. An empty slice closes stdin without writing to it.
 
 A provider that can't honor an option fails the command with a non-retryable `ApplicationError` of type `Unsupported` (`compute.ErrorTypeUnsupported`), before the command runs. `sandbox.AsUnsupported` returns its details:
@@ -204,23 +207,24 @@ Providers without native Suspend/Resume (Modal, GKE) automatically get suspend s
 ✓ means the provider passes the option to its own API. A blank cell means the provider refuses the option with an `Unsupported` error. Future versions
 of this harness will add the option to emulate unsupported options when possible.
 
-| Provider            | Working directory | Env | Stdin |
-| ------------------- | :---------------: | :-: | :---: |
-| Crafting            |        ✓\*        |     |       |
-| Smol Machines Cloud |                   |     |       |
-| E2B                 |         ✓         |  ✓  |   ✓   |
-| Daytona             |         ✓         |  ✓  |       |
-| AgentCore Runtime   |                   |     |       |
-| Modal               |         ✓         |  ✓  |   ✓   |
-| GKE Agent Sandbox   |                   |     |       |
-| Blaxel              |         ✓         |  ✓  |       |
-| Baseten Sandboxes   |         ✓         |  ✓  |   ✓   |
+| Provider            | Working directory | Env | Stdin | Args |
+| ------------------- | :---------------: | :-: | :---: | :--: |
+| Crafting            |        ✓\*        |     |       |      |
+| Smol Machines Cloud |                   |     |       |  ✓   |
+| E2B                 |         ✓         |  ✓  |   ✓   |  ✓   |
+| Daytona             |         ✓         |  ✓  |       |      |
+| AgentCore Runtime   |                   |     |       |      |
+| Modal               |         ✓         |  ✓  |   ✓   |  ✓   |
+| GKE Agent Sandbox   |                   |     |       |      |
+| Blaxel              |         ✓         |  ✓  |       |      |
+| Baseten Sandboxes   |         ✓         |  ✓  |   ✓   |      |
 
 \* A command's working directory overrides the provider's configured `exec-dir`.
 
 #### Notes
 
 - GKE gains working directory and env support with the agent-sandbox v1.0 client. This is a non-trivial upgrade to the currently-used version and will land in a future update.
+- Smol Machines Cloud runs commands without args in a login shell (`/bin/sh -lc`), so profile settings such as `PATH` apply. With args the program runs directly and they don't.
 - Blaxel's per-sandbox HTTP API supports stdin, however the SDK has no corresponding method. Until it does stdin will remain unspported here.
 
 ### Provider configuration

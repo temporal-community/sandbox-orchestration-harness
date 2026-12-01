@@ -292,6 +292,9 @@ func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.Provid
 		Cmd:  "bash",
 		Args: []string{"-c", cmd},
 	}
+	if options != nil && options.Args != nil {
+		config.Cmd, config.Args = cmd, options.Args
+	}
 	if options != nil && options.WorkingDirectory != "" {
 		config.Cwd = &options.WorkingDirectory
 	}

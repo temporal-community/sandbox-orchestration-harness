@@ -159,6 +159,11 @@ func WithStdin(data []byte) ExecuteCommandOption {
 	return func(c *executeCommandConfig) { c.commandOptions().Stdin = bytes.Clone(data) }
 }
 
+// WithArgs runs the command as a program with args as its arguments, without a shell.
+func WithArgs(args ...string) ExecuteCommandOption {
+	return func(c *executeCommandConfig) { c.commandOptions().Args = append([]string{}, args...) }
+}
+
 // SandboxOption is a functional option for NewSandbox.
 type SandboxOption func(*sandboxConfig)
 

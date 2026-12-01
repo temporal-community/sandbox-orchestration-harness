@@ -29,6 +29,10 @@ func TestValidate(t *testing.T) {
 		{options: &Options{Stdin: []byte{}}, valid: true},
 		{options: &Options{Stdin: make([]byte, MaxStdinBytes)}, valid: true},
 		{options: &Options{Stdin: make([]byte, MaxStdinBytes+1)}},
+		{options: &Options{Args: []string{}}, valid: true},
+		{options: &Options{Args: []string{"-l", "", "a b"}}, valid: true},
+		{options: &Options{Args: []string{"a\x00"}}},
+		{options: &Options{Args: []string{"\xff"}}},
 	} {
 		if err := test.options.Validate(); (err == nil) != test.valid {
 			t.Errorf("Validate(%+v) = %v, want valid %v", test.options, err, test.valid)
@@ -58,5 +62,24 @@ func TestStdinSurvivesJSON(t *testing.T) {
 		if (got.Stdin == nil) != (stdin == nil) || !slices.Equal(got.Stdin, stdin) {
 			t.Errorf("stdin %v round-tripped to %v (%s)", stdin, got.Stdin, data)
 		}
+	}
+}
+
+func TestArgsSurviveJSON(t *testing.T) {
+	for _, args := range [][]string{nil, {}, {"-l", ""}} {
+		data, err := json.Marshal(&Options{Args: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got Options
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if (got.Args == nil) != (args == nil) || !slices.Equal(got.Args, args) {
+			t.Errorf("args %q round-tripped to %q (%s)", args, got.Args, data)
+		}
+	}
+	if got := (&Options{Args: []string{}}).Set(); !slices.Equal(got, []string{OptionArgs}) {
+		t.Fatalf("Set() = %v, want [args]", got)
 	}
 }

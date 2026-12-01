@@ -41,3 +41,11 @@ func TestExecuteCommandRefusesStdin(t *testing.T) {
 		t.Fatalf("err = %v, want unsupported stdin", err)
 	}
 }
+
+func TestExecuteCommandRefusesArgs(t *testing.T) {
+	_, err := (&agentCoreRuntimeProvider{}).ExecuteCommand(context.Background(), &compute.ProviderStatus{}, "ls", &command.Options{Args: []string{"-l"}})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"args"}) {
+		t.Fatalf("err = %v, want unsupported args", err)
+	}
+}

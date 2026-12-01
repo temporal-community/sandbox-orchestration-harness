@@ -15,6 +15,7 @@ const (
 	OptionWorkingDirectory = "working_directory"
 	OptionEnv              = "env"
 	OptionStdin            = "stdin"
+	OptionArgs             = "args"
 )
 
 // MaxStdinBytes is the largest stdin payload.
@@ -26,6 +27,7 @@ type Options struct {
 	WorkingDirectory string            `json:"working_directory,omitempty"`
 	Env              map[string]string `json:"env,omitempty"`
 	Stdin            []byte            `json:"stdin,omitzero"` // omitzero keeps "send empty bytes" and "don't send anything" distinct
+	Args             []string          `json:"args,omitzero"`  // non-nil runs the command as a program with these arguments, without a shell
 }
 
 // Set returns the names of the options that are set.
@@ -42,6 +44,9 @@ func (o *Options) Set() []string {
 	}
 	if o.Stdin != nil {
 		names = append(names, OptionStdin)
+	}
+	if o.Args != nil {
+		names = append(names, OptionArgs)
 	}
 	return names
 }
@@ -69,6 +74,11 @@ func (o *Options) Validate() error {
 	}
 	if len(o.Stdin) > MaxStdinBytes {
 		return fmt.Errorf("stdin is %d bytes, over the %d byte limit", len(o.Stdin), MaxStdinBytes)
+	}
+	for i, arg := range o.Args {
+		if err := validateText(fmt.Sprintf("args[%d]", i), arg); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -253,7 +253,11 @@ func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderS
 		StdoutTruncated bool   `json:"stdoutTruncated"`
 		StderrTruncated bool   `json:"stderrTruncated"`
 	}
-	body := map[string]any{"command": []string{"/bin/sh", "-lc", cmd}}
+	argv := []string{"/bin/sh", "-lc", cmd}
+	if options != nil && options.Args != nil {
+		argv = append([]string{cmd}, options.Args...)
+	}
+	body := map[string]any{"command": argv}
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := int(time.Until(deadline).Seconds())
 		if remaining < 1 {

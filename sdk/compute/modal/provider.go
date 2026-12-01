@@ -160,7 +160,11 @@ func (p *modalProvider) ExecuteCommand(ctx context.Context, status *compute.Prov
 		}
 	}
 
-	proc, err := sb.Exec(ctx, []string{"sh", "-c", cmd}, params)
+	argv := []string{"sh", "-c", cmd}
+	if options != nil && options.Args != nil {
+		argv = append([]string{cmd}, options.Args...)
+	}
+	proc, err := sb.Exec(ctx, argv, params)
 	if err != nil {
 		return nil, fmt.Errorf("modal: exec command: %w", err)
 	}

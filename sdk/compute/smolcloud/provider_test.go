@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ func TestCloudLifecycleAndSnapshot(t *testing.T) {
 	t.Setenv("SMOL_CLOUD_TOKEN", "test-token")
 	calls := []string{}
 	var created, restored map[string]any
+	var execed [][]string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer test-token" {
 			t.Error("missing auth")
@@ -43,9 +45,7 @@ func TestCloudLifecycleAndSnapshot(t *testing.T) {
 				Command []string `json:"command"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if len(body.Command) != 3 || body.Command[2] != "exit 7" {
-				t.Errorf("unexpected command: %v", body.Command)
-			}
+			execed = append(execed, body.Command)
 			fmt.Fprint(w, `{"stdout":"hello","stderr":"oops","exitCode":7}`)
 		case "POST /v1/machines/mach-original/checkpoints":
 			fmt.Fprint(w, `{"id":"cp-123"}`)
@@ -83,6 +83,15 @@ func TestCloudLifecycleAndSnapshot(t *testing.T) {
 	result, err := p.ExecuteCommand(ctx, status, "exit 7", nil)
 	if err != nil || result.ExitCode != 7 || result.Stdout != "hello" || result.Stderr != "oops" {
 		t.Fatalf("exec: %v %v", result, err)
+	}
+	if _, err := p.ExecuteCommand(ctx, status, "printf", &command.Options{Args: []string{"%s", "a b"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ExecuteCommand(ctx, status, "true", &command.Options{Args: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]string{{"/bin/sh", "-lc", "exit 7"}, {"printf", "%s", "a b"}, {"true"}}; !reflect.DeepEqual(execed, want) {
+		t.Fatalf("exec commands = %q, want %q", execed, want)
 	}
 	if err := p.Suspend(ctx, status); err != nil {
 		t.Fatal(err)
