@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
@@ -241,6 +242,9 @@ func (s *sandboxWorkflow) handleInit(ctx workflow.Context, inp SandboxInitInput)
 }
 
 func (s *sandboxWorkflow) validateExecuteCommand(inp SandboxExecuteCommandInput) error {
+	if err := command.Validate(inp.Command, inp.Options); err != nil {
+		return temporal.NewApplicationError(err.Error(), "InvalidArgument")
+	}
 	if s.lifecycle == sandboxPending || s.lifecycle == sandboxFailed || s.lifecycle == sandboxDeleted {
 		return temporal.NewApplicationError("sandbox not initialized", "NotInitialized")
 	}
@@ -274,16 +278,20 @@ func (s *sandboxWorkflow) handleExecuteCommand(ctx workflow.Context, inp Sandbox
 			Provider: *s.state.ComputeProvider,
 			Status:   s.state.Status,
 			Command:  inp.Command,
+			Options:  inp.Options,
 		},
 	).Get(ctx, &out)
+	s.startIdleTimer(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return out.Result, nil
+}
 
-	// Start an idle timer unless auto-suspend is disabled. If no further command
-	// arrives within effectiveIdleTimeout, the sandbox is automatically suspended.
+// startIdleTimer suspends the sandbox if no command arrives within effectiveIdleTimeout.
+func (s *sandboxWorkflow) startIdleTimer(ctx workflow.Context) {
 	if s.state.IdleTimeout == compute.NoIdleTimeout {
-		return out.Result, nil
+		return
 	}
 	workflow.Go(ctx, func(gCtx workflow.Context) {
 		timerCtx, cancel := workflow.WithCancel(gCtx)
@@ -299,8 +307,6 @@ func (s *sandboxWorkflow) handleExecuteCommand(ctx workflow.Context, inp Sandbox
 			}
 		}
 	})
-
-	return out.Result, nil
 }
 
 func (s *sandboxWorkflow) validateSuspend(_ struct{}) error {
@@ -330,7 +336,7 @@ func (s *sandboxWorkflow) handleSuspend(ctx workflow.Context, _ struct{}) error 
 	).Get(ctx, nil)
 	if err != nil {
 		var appErr *temporal.ApplicationError
-		if errors.As(err, &appErr) && appErr.Type() == errUnsupportedType {
+		if errors.As(err, &appErr) && appErr.Type() == compute.ErrorTypeUnsupported {
 			return s.suspendViaSnapshot(ctx)
 		}
 		return err

@@ -4,13 +4,18 @@ import (
 	"context"
 	"errors"
 
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 	"go.temporal.io/sdk/temporal"
 )
 
 func wrapProviderError(err error) error {
 	if errors.Is(err, errors.ErrUnsupported) {
-		return temporal.NewNonRetryableApplicationError(err.Error(), errUnsupportedType, err)
+		// A plain errors.ErrUnsupported travels as an UnsupportedError with only a Reason.
+		// The details carry everything, so the error isn't also attached as a cause that would repeat the message.
+		details := &compute.UnsupportedError{Reason: err.Error()}
+		errors.As(err, &details)
+		return temporal.NewNonRetryableApplicationError(err.Error(), compute.ErrorTypeUnsupported, nil, *details)
 	}
 	if errors.Is(err, compute.ErrInvalidResourceBinding) {
 		return wrapProviderConfig(err)
@@ -109,6 +114,7 @@ type ExecuteCommandInput struct {
 	Provider compute.ProviderDetails `json:"provider"`
 	Status   *compute.ProviderStatus `json:"status"`
 	Command  string                  `json:"command"`
+	Options  *command.Options        `json:"options,omitempty"`
 }
 
 type ExecuteCommandOutput struct {
@@ -116,11 +122,11 @@ type ExecuteCommandOutput struct {
 }
 
 func ExecuteCommand(ctx context.Context, input ExecuteCommandInput) (ExecuteCommandOutput, error) {
-	provider, err := validateAndLookupProvider(input.Provider, compute.OperationCommand, input.Status)
+	provider, err := validateAndLookupProvider(input.Provider, compute.OperationExec, input.Status)
 	if err != nil {
 		return ExecuteCommandOutput{}, err
 	}
-	result, err := provider.ExecuteCommand(ctx, input.Status, input.Command)
+	result, err := provider.ExecuteCommand(ctx, input.Status, input.Command, input.Options)
 	if err != nil {
 		return ExecuteCommandOutput{}, wrapProviderError(err)
 	}

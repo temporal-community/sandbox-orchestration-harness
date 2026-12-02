@@ -19,6 +19,7 @@ import (
 
 	blaxelsdk "github.com/blaxel-ai/sdk-go"
 	"github.com/blaxel-ai/sdk-go/option"
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
@@ -239,8 +240,14 @@ func (p *provider) DeleteSnapshot(ctx context.Context, snapshot *compute.Provide
 	return nil
 }
 
-func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string) (_ *compute.CommandResult, err error) {
+// supportedOptions are the command options this provider honors.
+const supportedOptions = command.WorkingDirectory | command.Env
+
+func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (_ *compute.CommandResult, err error) {
 	defer finalClientError(&err)
+	if err = compute.RefuseUnsupportedOptions(options, providerType, supportedOptions); err != nil {
+		return nil, err
+	}
 	name, err := instanceName(status)
 	if err != nil {
 		return nil, err
@@ -249,6 +256,12 @@ func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderS
 	// sandbox kill the command when this attempt's deadline passes, so that a
 	// command never outlives the attempt that waits for it.
 	request := blaxelsdk.ProcessRequestParam{Command: cmd, KeepAlive: blaxelsdk.Bool(true)}
+	if options != nil && options.WorkingDirectory != "" {
+		request.WorkingDir = blaxelsdk.String(options.WorkingDirectory)
+	}
+	if options != nil && len(options.Env) > 0 {
+		request.Env = options.Env
+	}
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := int64(time.Until(deadline).Seconds())
 		if remaining < 1 {

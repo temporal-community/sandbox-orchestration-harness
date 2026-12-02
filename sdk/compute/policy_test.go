@@ -13,7 +13,7 @@ import (
 
 func TestExecutionPolicyOperations(t *testing.T) {
 	operations := []compute.Operation{
-		compute.OperationCommand, compute.OperationStop, compute.OperationSuspend,
+		compute.OperationExec, compute.OperationStop, compute.OperationSuspend,
 		compute.OperationResume, compute.OperationSnapshot, compute.OperationRestore,
 		compute.OperationDeleteSnapshot,
 	}
@@ -23,7 +23,7 @@ func TestExecutionPolicyOperations(t *testing.T) {
 				t.Fatalf("zero policy rejects legacy operation: %v", err)
 			}
 			err := (compute.ExecutionPolicy{Lifecycle: compute.LifecycleFresh}).ValidateOperation(operation)
-			if operation == compute.OperationCommand || operation == compute.OperationStop {
+			if operation == compute.OperationExec || operation == compute.OperationStop {
 				if err != nil {
 					t.Fatalf("fresh policy rejects permitted operation: %v", err)
 				}
@@ -54,7 +54,7 @@ func TestExecutionPolicyNoBranching(t *testing.T) {
 			t.Fatalf("no-branching %s rejection = %v", operation, err)
 		}
 	}
-	for _, operation := range []compute.Operation{compute.OperationCommand, compute.OperationStop, compute.OperationSuspend, compute.OperationResume, compute.OperationDeleteSnapshot} {
+	for _, operation := range []compute.Operation{compute.OperationExec, compute.OperationStop, compute.OperationSuspend, compute.OperationResume, compute.OperationDeleteSnapshot} {
 		if err := policy.ValidateOperation(operation); err != nil {
 			t.Fatalf("no-branching rejects %s: %v", operation, err)
 		}

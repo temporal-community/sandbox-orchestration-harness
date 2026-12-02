@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
@@ -87,6 +90,7 @@ func isFinal(err error, errType string) bool {
 func TestLifecycle(t *testing.T) {
 	calls := []string{}
 	var created, execed map[string]any
+	var stdinCalls []string
 	var server *httptest.Server
 	p, server := fakeBaseten(t, map[string]string{"image": "baseten/node:latest", "memory-mb": "2048", "region": "us-pdx-1"}, func(w http.ResponseWriter, r *http.Request, route string) {
 		calls = append(calls, route)
@@ -99,12 +103,17 @@ func TestLifecycle(t *testing.T) {
 		case route == "GET /v1/sandboxes/instances/"+name:
 			fmt.Fprint(w, sandboxJSON(server, name, "DEPLOYED"))
 		case route == "POST /sbx/process":
+			execed = nil
 			_ = json.NewDecoder(r.Body).Decode(&execed)
 			fmt.Fprint(w, `{"name":"proc-1","status":"running","pid":"1","command":"exit 7"}`)
 		case route == "GET /sbx/process/proc-1":
 			fmt.Fprint(w, `{"name":"proc-1","status":"completed","exitCode":7,"stdout":"hel","stderr":"oo"}`)
 		case route == "GET /sbx/process/proc-1/logs":
 			fmt.Fprint(w, `{"stdout":"hello","stderr":"oops","logs":"hellooops"}`)
+		case route == "POST /sbx/process/proc-1/stdin" || route == "DELETE /sbx/process/proc-1/stdin":
+			body, _ := io.ReadAll(r.Body)
+			stdinCalls = append(stdinCalls, route+" "+string(body))
+			fmt.Fprint(w, `{"message":"ok"}`)
 		case route == "DELETE /v1/sandboxes/instances/"+name:
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"error":"not_found","message":"sandbox not found"}`)
@@ -132,12 +141,38 @@ func TestLifecycle(t *testing.T) {
 		created["labels"].(map[string]any)["temporal-harness"] != "baseten" {
 		t.Fatalf("create request: %v", created)
 	}
-	result, err := p.ExecuteCommand(ctx, status, "exit 7")
+	result, err := p.ExecuteCommand(ctx, status, "exit 7", nil)
 	if err != nil || result.ExitCode != 7 || result.Stdout != "hello" || result.Stderr != "oops" {
 		t.Fatalf("exec: %v %v", result, err)
 	}
-	if execed["command"] != "exit 7" || execed["keepAlive"] != true || execed["timeout"].(float64) < 50 {
+	if execed["command"] != "exit 7" || execed["keepAlive"] != true || execed["timeout"].(float64) < 50 || execed["workingDir"] != nil || execed["env"] != nil {
 		t.Fatalf("exec request: %v", execed)
+	}
+	if _, err := p.ExecuteCommand(ctx, status, "exit 7", &command.Options{WorkingDirectory: "/work"}); err != nil || execed["workingDir"] != "/work" {
+		t.Fatalf("exec with working directory: %v %v", execed, err)
+	}
+	if _, err := p.ExecuteCommand(ctx, status, "exit 7", &command.Options{Env: map[string]string{"FOO": "bar"}}); err != nil {
+		t.Fatal(err)
+	}
+	if env, _ := execed["env"].(map[string]any); len(env) != 1 || env["FOO"] != "bar" || execed["workingDir"] != nil {
+		t.Fatalf("exec with env: %v", execed)
+	}
+	if execed["stdin"] != nil || len(stdinCalls) != 0 {
+		t.Fatalf("stdin without the option: %v %v", execed, stdinCalls)
+	}
+	stdin := []byte("a\x00b\n")
+	if _, err := p.ExecuteCommand(ctx, status, "cat", &command.Options{Stdin: stdin}); err != nil || execed["stdin"] != true {
+		t.Fatalf("exec with stdin: %v %v", execed, err)
+	}
+	if want := []string{"POST /sbx/process/proc-1/stdin a\x00b\n", "DELETE /sbx/process/proc-1/stdin "}; !slices.Equal(stdinCalls, want) {
+		t.Fatalf("stdin calls = %q, want %q", stdinCalls, want)
+	}
+	stdinCalls = nil
+	if _, err := p.ExecuteCommand(ctx, status, "cat", &command.Options{Stdin: []byte{}}); err != nil || execed["stdin"] != true {
+		t.Fatalf("exec with empty stdin: %v %v", execed, err)
+	}
+	if want := []string{"DELETE /sbx/process/proc-1/stdin "}; !slices.Equal(stdinCalls, want) {
+		t.Fatalf("empty stdin calls = %q, want %q", stdinCalls, want)
 	}
 	// No standby API: the workflow must not count the sandbox as suspended.
 	if err := p.Suspend(ctx, status); !errors.Is(err, errors.ErrUnsupported) {
@@ -150,7 +185,7 @@ func TestLifecycle(t *testing.T) {
 	if err := p.Stop(ctx, status); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 7 {
+	if len(calls) != 26 {
 		t.Fatalf("unexpected calls: %v", calls)
 	}
 	if _, _, err := p.Snapshot(ctx, status); !errors.Is(err, errors.ErrUnsupported) {
@@ -204,10 +239,62 @@ func TestCommandRunsOncePerActivity(t *testing.T) {
 	})
 	result, err := runActivity(t, func(ctx context.Context) (*compute.CommandResult, error) {
 		attempts++
-		return p.ExecuteCommand(ctx, &compute.ProviderStatus{InstanceID: "temporal-1"}, "make deploy")
+		return p.ExecuteCommand(ctx, &compute.ProviderStatus{InstanceID: "temporal-1"}, "make deploy", nil)
 	})
 	if err != nil || result.ExitCode != 3 || result.Stdout != "deployed" || attempts != 2 || posts != 1 || !strings.HasPrefix(name, "temporal-") {
 		t.Fatalf("command must run once across attempts: attempts=%d posts=%d name=%q result=%+v err=%v", attempts, posts, name, result, err)
+	}
+}
+
+func TestStdinWrittenOnlyByStartingAttempt(t *testing.T) {
+	var stdinCalls []string
+	polls := 0
+	var name string
+	var server *httptest.Server
+	p, server := fakeBaseten(t, nil, func(w http.ResponseWriter, r *http.Request, route string) {
+		switch {
+		case route == "GET /v1/sandboxes/instances/temporal-1":
+			fmt.Fprint(w, sandboxJSON(server, "temporal-1", "DEPLOYED"))
+		case route == "POST /sbx/process":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			name, _ = body["name"].(string)
+			if body["stdin"] != true {
+				t.Errorf("exec request without stdin: %v", body)
+			}
+			fmt.Fprintf(w, `{"name":%q,"status":"running"}`, name)
+		case name != "" && (route == "POST /sbx/process/"+name+"/stdin" || route == "DELETE /sbx/process/"+name+"/stdin"):
+			body, _ := io.ReadAll(r.Body)
+			stdinCalls = append(stdinCalls, strings.Replace(route, name, "NAME", 1)+" "+string(body))
+			fmt.Fprint(w, `{"message":"ok"}`)
+		case name != "" && route == "GET /sbx/process/"+name+"/logs":
+			fmt.Fprint(w, `{"stdout":"ok","stderr":""}`)
+		case name != "" && route == "GET /sbx/process/"+name:
+			// The first attempt fails after it started the command.
+			if polls++; polls == 1 {
+				w.WriteHeader(http.StatusConflict)
+				fmt.Fprint(w, `{"error":"conflict"}`)
+				return
+			}
+			fmt.Fprintf(w, `{"name":%q,"status":"completed","exitCode":0}`, name)
+		case strings.HasPrefix(route, "GET /sbx/process/"):
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":"process not found"}`)
+		default:
+			t.Errorf("unexpected request %s", route)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	attempts := 0
+	result, err := runActivity(t, func(ctx context.Context) (*compute.CommandResult, error) {
+		attempts++
+		return p.ExecuteCommand(ctx, &compute.ProviderStatus{InstanceID: "temporal-1"}, "cat", &command.Options{Stdin: []byte("hello")})
+	})
+	if err != nil || result.Stdout != "ok" || attempts != 2 {
+		t.Fatalf("attempts=%d result=%+v err=%v", attempts, result, err)
+	}
+	if want := []string{"POST /sbx/process/NAME/stdin hello", "DELETE /sbx/process/NAME/stdin "}; !slices.Equal(stdinCalls, want) {
+		t.Fatalf("stdin calls = %q, want %q", stdinCalls, want)
 	}
 }
 
@@ -261,16 +348,16 @@ func TestNothingRepeatedOrPartial(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	status := &compute.ProviderStatus{InstanceID: "temporal-1"}
-	if _, err := p.ExecuteCommand(ctx, status, "make deploy"); err == nil || len(commands) != 1 {
+	if _, err := p.ExecuteCommand(ctx, status, "make deploy", nil); err == nil || len(commands) != 1 {
 		t.Fatalf("command must be sent once and left to Temporal's retry: commands=%v err=%v", commands, err)
 	}
-	if result, err := p.ExecuteCommand(ctx, status, "yes | head -c 10000000"); !isFinal(err, "OutputTooLarge") || !strings.Contains(err.Error(), "truncated") || polls != 2 {
+	if result, err := p.ExecuteCommand(ctx, status, "yes | head -c 10000000", nil); !isFinal(err, "OutputTooLarge") || !strings.Contains(err.Error(), "truncated") || polls != 2 {
 		t.Fatalf("truncated output returned: polls=%d result=%+v err=%v", polls, result, err)
 	}
-	if result, err := p.ExecuteCommand(ctx, status, "cat page.html"); !isFinal(err, "OutputTooLarge") || !strings.Contains(err.Error(), "limit") {
+	if result, err := p.ExecuteCommand(ctx, status, "cat page.html", nil); !isFinal(err, "OutputTooLarge") || !strings.Contains(err.Error(), "limit") {
 		t.Fatalf("output over Temporal's payload limit returned: result=%t err=%v", result != nil, err)
 	}
-	if result, err := p.ExecuteCommand(ctx, status, "sleep 900"); !isFinal(err, "CommandKilled") {
+	if result, err := p.ExecuteCommand(ctx, status, "sleep 900", nil); !isFinal(err, "CommandKilled") {
 		t.Fatalf("killed command returned or left to retry: result=%+v err=%v", result, err)
 	}
 }
@@ -294,7 +381,7 @@ func TestRejectedCredentialsAreFinal(t *testing.T) {
 	if _, err := p.Start(ctx, "queue-1"); !isFinal(err, "Unauthorized") {
 		t.Fatalf("start with a rejected key left to retry: %v", err)
 	}
-	if _, err := p.ExecuteCommand(ctx, &compute.ProviderStatus{InstanceID: "temporal-1"}, "true"); !isFinal(err, "Unauthorized") {
+	if _, err := p.ExecuteCommand(ctx, &compute.ProviderStatus{InstanceID: "temporal-1"}, "true", nil); !isFinal(err, "Unauthorized") {
 		t.Fatalf("command with a rejected key left to retry: %v", err)
 	}
 }
@@ -339,7 +426,7 @@ func TestRejectedRequestsAreFinal(t *testing.T) {
 	if _, err := p.Start(ctx, "queue-1"); !isFinal(err, "InvalidRequest") {
 		t.Fatalf("start with a bad image left to retry: %v", err)
 	}
-	if _, err := p.ExecuteCommand(ctx, &compute.ProviderStatus{InstanceID: "temporal-gone"}, "true"); !isFinal(err, "NotFound") {
+	if _, err := p.ExecuteCommand(ctx, &compute.ProviderStatus{InstanceID: "temporal-gone"}, "true", nil); !isFinal(err, "NotFound") {
 		t.Fatalf("command in a missing sandbox left to retry: %v", err)
 	}
 	if err := p.Stop(ctx, &compute.ProviderStatus{InstanceID: "temporal-gone"}); err != nil {
@@ -365,5 +452,95 @@ func TestInvalidConfigAndCredentialIsolation(t *testing.T) {
 	}
 	if _, err := p.Start(context.Background(), ""); err == nil {
 		t.Fatal("empty task queue accepted")
+	}
+}
+
+func TestExecuteCommandRefusesArgs(t *testing.T) {
+	_, err := (&provider{}).ExecuteCommand(context.Background(), &compute.ProviderStatus{}, "ls", &command.Options{Args: []string{"-l"}})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"args"}) {
+		t.Fatalf("err = %v, want unsupported args", err)
+	}
+}
+
+func TestStdinFailures(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		execLost   bool   // the first exec response is lost after the process starts
+		stdinFails int    // status returned by the stdin write, if any
+		afterWrite string // process status reported after a failed write
+		wantErr    string // ApplicationError type, or "" for success
+		wantKill   bool
+		wantStdin  int // stdin writes received
+	}{
+		{name: "exec response lost", execLost: true, wantErr: compute.ErrorTypeCommandOutcomeUnknown, wantKill: true},
+		{name: "write fails while running", stdinFails: http.StatusServiceUnavailable, afterWrite: "running", wantErr: compute.ErrorTypeCommandOutcomeUnknown, wantKill: true, wantStdin: 1},
+		{name: "write fails after exit", stdinFails: http.StatusConflict, afterWrite: "completed", wantStdin: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var name string
+			started, killed, stdinWrites, execs := false, false, 0, 0
+			var server *httptest.Server
+			p, server := fakeBaseten(t, nil, func(w http.ResponseWriter, r *http.Request, route string) {
+				switch {
+				case route == "GET /v1/sandboxes/instances/temporal-1":
+					fmt.Fprint(w, sandboxJSON(server, "temporal-1", "DEPLOYED"))
+				case route == "POST /sbx/process":
+					var body map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					name, _ = body["name"].(string)
+					started = true
+					if execs++; test.execLost && execs == 1 {
+						w.WriteHeader(http.StatusBadGateway)
+						fmt.Fprint(w, `{"error":"bad gateway"}`)
+						return
+					}
+					fmt.Fprintf(w, `{"name":%q,"status":"running"}`, name)
+				case started && route == "POST /sbx/process/"+name+"/stdin":
+					stdinWrites++
+					if test.stdinFails != 0 {
+						w.WriteHeader(test.stdinFails)
+						fmt.Fprint(w, `{"error":"stdin"}`)
+						return
+					}
+					fmt.Fprint(w, `{"message":"ok"}`)
+				case started && route == "DELETE /sbx/process/"+name+"/stdin":
+					fmt.Fprint(w, `{"message":"ok"}`)
+				case started && route == "DELETE /sbx/process/"+name+"/kill":
+					killed = true
+					fmt.Fprint(w, `{"message":"ok"}`)
+				case started && route == "GET /sbx/process/"+name+"/logs":
+					fmt.Fprint(w, `{"stdout":"ok","stderr":""}`)
+				case started && route == "GET /sbx/process/"+name:
+					status := "completed"
+					if test.afterWrite != "" && stdinWrites > 0 {
+						status = test.afterWrite
+					}
+					if killed {
+						status = "killed"
+					}
+					fmt.Fprintf(w, `{"name":%q,"status":%q,"exitCode":0}`, name, status)
+				case strings.HasPrefix(route, "GET /sbx/process/"):
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `{"error":"process not found"}`)
+				default:
+					t.Errorf("unexpected request %s", route)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			result, err := runActivity(t, func(ctx context.Context) (*compute.CommandResult, error) {
+				return p.ExecuteCommand(ctx, &compute.ProviderStatus{InstanceID: "temporal-1"}, "cat", &command.Options{Stdin: []byte("hello")})
+			})
+			if test.wantErr == "" {
+				if err != nil || result.Stdout != "ok" {
+					t.Fatalf("result = %+v, err = %v", result, err)
+				}
+			} else if !isFinal(err, test.wantErr) {
+				t.Fatalf("err = %v, want final %s", err, test.wantErr)
+			}
+			if killed != test.wantKill || stdinWrites != test.wantStdin || execs != 1 {
+				t.Fatalf("killed = %v, stdin writes = %d, execs = %d", killed, stdinWrites, execs)
+			}
+		})
 	}
 }

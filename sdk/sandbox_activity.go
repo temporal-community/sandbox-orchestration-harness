@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 	_ "github.com/temporal-community/sandbox-orchestration-harness/sdk/compute/agentcore"
 	_ "github.com/temporal-community/sandbox-orchestration-harness/sdk/compute/baseten"
@@ -61,6 +62,7 @@ type SendSandboxExecuteCommandInput struct {
 	UpdateID          string
 	Command           string
 	DisableAutoResume bool
+	Options           *command.Options
 }
 
 func (a *sandboxActivities) SendSandboxExecuteCommand(ctx context.Context, input SendSandboxExecuteCommandInput) (compute.CommandResult, error) {
@@ -68,7 +70,7 @@ func (a *sandboxActivities) SendSandboxExecuteCommand(ctx context.Context, input
 		WorkflowID:   input.SandboxID,
 		UpdateID:     input.UpdateID,
 		UpdateName:   wfIface.SandboxExecuteCommandUpdate,
-		Args:         []any{wfIface.SandboxExecuteCommandInput{Command: input.Command, DisableAutoResume: input.DisableAutoResume}},
+		Args:         []any{wfIface.SandboxExecuteCommandInput{Command: input.Command, DisableAutoResume: input.DisableAutoResume, Options: input.Options}},
 		WaitForStage: client.WorkflowUpdateStageCompleted,
 	})
 	if err != nil {
@@ -204,13 +206,19 @@ func (a *sandboxActivities) SendSandboxDeleteSnapshot(ctx context.Context, input
 // is applied exactly once.
 //
 // If the error is already an ApplicationError (a domain error such as
-// "AlreadySuspended"), its type is preserved so callers can distinguish them.
+// "AlreadySuspended"), its type is preserved so callers can distinguish them,
+// and an Unsupported error keeps its details.
 // A NotFound error (sandbox workflow gone) is surfaced as "SandboxNotFound".
 // Any other error is wrapped under the generic "UpdateWorkflowFailure" type.
 func wrapUpdateError(err error) error {
 	var appErr *temporal.ApplicationError
 	if errors.As(err, &appErr) {
-		return temporal.NewNonRetryableApplicationError(appErr.Message(), appErr.Type(), appErr)
+		// The copy takes appErr's own cause rather than appErr, so the message appears once.
+		if appErr.Type() == compute.ErrorTypeUnsupported {
+			unsupported, _ := AsUnsupported(appErr)
+			return temporal.NewNonRetryableApplicationError(appErr.Message(), appErr.Type(), errors.Unwrap(appErr), *unsupported)
+		}
+		return temporal.NewNonRetryableApplicationError(appErr.Message(), appErr.Type(), errors.Unwrap(appErr))
 	}
 	var notFound *serviceerror.NotFound
 	if errors.As(err, &notFound) {
