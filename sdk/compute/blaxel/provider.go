@@ -240,9 +240,12 @@ func (p *provider) DeleteSnapshot(ctx context.Context, snapshot *compute.Provide
 	return nil
 }
 
+// supportedOptions are the command options this provider honors.
+const supportedOptions = command.WorkingDirectory | command.Env
+
 func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (_ *compute.CommandResult, err error) {
 	defer finalClientError(&err)
-	if err = compute.RefuseUnsupportedOptions(options, providerType, command.OptionWorkingDirectory, command.OptionEnv); err != nil {
+	if err = compute.RefuseUnsupportedOptions(options, providerType, supportedOptions); err != nil {
 		return nil, err
 	}
 	name, err := instanceName(status)

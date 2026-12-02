@@ -148,8 +148,11 @@ func (p *modalProvider) DeleteSnapshot(ctx context.Context, snapshot *compute.Pr
 	return nil
 }
 
+// supportedOptions are the command options this provider honors.
+const supportedOptions = command.WorkingDirectory | command.Env | command.Stdin | command.Args
+
 func (p *modalProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
-	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeModal, command.OptionWorkingDirectory, command.OptionEnv, command.OptionStdin, command.OptionArgs); err != nil {
+	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeModal, supportedOptions); err != nil {
 		return nil, err
 	}
 	sb, err := p.client.Sandboxes.FromID(ctx, status.InstanceID, nil)

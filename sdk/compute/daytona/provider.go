@@ -110,8 +110,11 @@ func (p *daytonaProvider) DeleteSnapshot(_ context.Context, _ *compute.ProviderS
 	return fmt.Errorf("daytona: DeleteSnapshot: %w", errors.ErrUnsupported)
 }
 
+// supportedOptions are the command options this provider honors.
+const supportedOptions = command.WorkingDirectory | command.Env
+
 func (p *daytonaProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
-	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeDaytona, command.OptionWorkingDirectory, command.OptionEnv); err != nil {
+	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeDaytona, supportedOptions); err != nil {
 		return nil, err
 	}
 	sandbox, err := p.client.Get(ctx, status.InstanceID)

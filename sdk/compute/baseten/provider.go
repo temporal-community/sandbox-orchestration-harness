@@ -144,9 +144,12 @@ func (p *provider) DeleteSnapshot(context.Context, *compute.ProviderSnapshot) er
 	return fmt.Errorf("baseten: delete snapshot: %w", errors.ErrUnsupported)
 }
 
+// supportedOptions are the command options this provider honors.
+const supportedOptions = command.WorkingDirectory | command.Env | command.Stdin
+
 func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (_ *compute.CommandResult, err error) {
 	defer finalClientError(&err)
-	if err := compute.RefuseUnsupportedOptions(options, providerType, command.OptionWorkingDirectory, command.OptionEnv, command.OptionStdin); err != nil {
+	if err := compute.RefuseUnsupportedOptions(options, providerType, supportedOptions); err != nil {
 		return nil, err
 	}
 	name, err := instanceName(status)

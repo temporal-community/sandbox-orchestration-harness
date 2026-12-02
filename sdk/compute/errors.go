@@ -3,7 +3,6 @@ package compute
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
@@ -57,16 +56,11 @@ func (e *UnsupportedError) Is(target error) bool {
 	return target == errors.ErrUnsupported
 }
 
-// RefuseUnsupportedOptions returns an UnsupportedError naming every option that options sets and supported omits, or nil.
-func RefuseUnsupportedOptions(options *command.Options, provider ProviderType, supported ...string) error {
-	var names []string
-	for _, name := range options.Set() {
-		if !slices.Contains(supported, name) {
-			names = append(names, name)
-		}
-	}
-	if len(names) == 0 {
+// RefuseUnsupportedOptions returns an UnsupportedError naming every option that options sets outside supported, or nil.
+func RefuseUnsupportedOptions(options *command.Options, provider ProviderType, supported command.OptionSet) error {
+	refused := options.Set() &^ supported
+	if refused == 0 {
 		return nil
 	}
-	return &UnsupportedError{Operation: OperationExec, Options: names, Provider: provider}
+	return &UnsupportedError{Operation: OperationExec, Options: refused.Names(), Provider: provider}
 }

@@ -473,7 +473,7 @@ to `compute.ProviderTypeBaseten` with `"image": "baseten/base-image:latest"`.
 
 1. Create a package under `sdk/compute/<name>/`.
 2. Implement `compute.Provider`. Return `errors.ErrUnsupported` for unimplemented operations.
-   `ExecuteCommand` starts with `compute.RefuseUnsupportedOptions(options, myType, command.OptionWorkingDirectory, ...)`, listing the options the provider honors, so any other option is refused before the provider is contacted. Pass each honored option to the provider's API.
+   Declare the command options the provider honors, such as `const supportedOptions = command.WorkingDirectory | command.Env` (or `command.NoOptions`). `ExecuteCommand` starts with `compute.RefuseUnsupportedOptions(options, myType, supportedOptions)`, so any other option is refused before the provider is contacted. Pass each honored option to the provider's API.
 3. Call `compute.Register(myType, constructor)` in an `init()` function.
 4. Blank-import the package wherever you register workers.
 

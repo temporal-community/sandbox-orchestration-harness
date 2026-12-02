@@ -132,8 +132,11 @@ func (p *agentCoreRuntimeProvider) DeleteSnapshot(_ context.Context, _ *compute.
 	return fmt.Errorf("agentcore-runtime: DeleteSnapshot: %w", errors.ErrUnsupported)
 }
 
+// supportedOptions are the command options this provider honors.
+const supportedOptions = command.NoOptions
+
 func (p *agentCoreRuntimeProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
-	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeAgentCoreRuntime); err != nil {
+	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeAgentCoreRuntime, supportedOptions); err != nil {
 		return nil, err
 	}
 	timeout := int32(300)

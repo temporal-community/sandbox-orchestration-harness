@@ -224,8 +224,11 @@ func (p *gkeAgentSandboxProvider) DeleteSnapshot(ctx context.Context, snapshot *
 	return nil
 }
 
+// supportedOptions are the command options this provider honors.
+const supportedOptions = command.NoOptions
+
 func (p *gkeAgentSandboxProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
-	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeGKEAgentSandbox); err != nil {
+	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeGKEAgentSandbox, supportedOptions); err != nil {
 		return nil, err
 	}
 	sb, err := p.client.GetSandbox(ctx, status.InstanceID, p.namespace)

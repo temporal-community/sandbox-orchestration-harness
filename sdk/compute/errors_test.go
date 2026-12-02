@@ -40,15 +40,15 @@ func TestUnsupportedError(t *testing.T) {
 
 func TestRefuseUnsupportedOptions(t *testing.T) {
 	options := &command.Options{WorkingDirectory: "/work", Env: map[string]string{"FOO": "bar"}, Stdin: []byte{}}
-	if err := compute.RefuseUnsupportedOptions(nil, compute.ProviderTypeModal); err != nil {
+	if err := compute.RefuseUnsupportedOptions(nil, compute.ProviderTypeModal, command.NoOptions); err != nil {
 		t.Fatalf("nil options: %v", err)
 	}
-	if err := compute.RefuseUnsupportedOptions(&command.Options{WorkingDirectory: "/work"}, compute.ProviderTypeModal, command.OptionWorkingDirectory); err != nil {
+	if err := compute.RefuseUnsupportedOptions(&command.Options{WorkingDirectory: "/work"}, compute.ProviderTypeModal, command.WorkingDirectory); err != nil {
 		t.Fatalf("supported option: %v", err)
 	}
 	var unsupported *compute.UnsupportedError
-	err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeModal, command.OptionStdin)
-	if !errors.As(err, &unsupported) || unsupported.Operation != compute.OperationExec || unsupported.Provider != compute.ProviderTypeModal || !slices.Equal(unsupported.Options, []string{"working_directory", "env"}) {
+	err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeModal, command.Stdin)
+	if !errors.As(err, &unsupported) || unsupported.Operation != compute.OperationExec || unsupported.Provider != compute.ProviderTypeModal || !slices.Equal(unsupported.Options, []string{"env", "working_directory"}) {
 		t.Fatalf("err = %v, want both options refused", err)
 	}
 }

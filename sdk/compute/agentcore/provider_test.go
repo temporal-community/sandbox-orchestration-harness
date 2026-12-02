@@ -29,8 +29,8 @@ func TestExecuteCommandRefusesEnv(t *testing.T) {
 func TestExecuteCommandRefusesAllUnsupportedOptions(t *testing.T) {
 	_, err := (&agentCoreRuntimeProvider{}).ExecuteCommand(context.Background(), &compute.ProviderStatus{}, "ls", &command.Options{WorkingDirectory: "/work", Env: map[string]string{"FOO": "bar"}})
 	var unsupported *compute.UnsupportedError
-	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"working_directory", "env"}) {
-		t.Fatalf("err = %v, want unsupported working_directory and env", err)
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"env", "working_directory"}) {
+		t.Fatalf("err = %v, want unsupported env and working_directory", err)
 	}
 }
 

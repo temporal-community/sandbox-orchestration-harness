@@ -182,6 +182,9 @@ func (p *provider) DeleteSnapshot(ctx context.Context, snapshot *compute.Provide
 	return p.client.DeleteSnapshot(ctx, composite)
 }
 
+// supportedOptions are the command options this provider honors.
+const supportedOptions = command.WorkingDirectory
+
 // ExecuteCommand runs cmd inside the sandbox's workspace.
 //
 // A command that runs and fails is a result, not an error: it is returned as a
@@ -189,7 +192,7 @@ func (p *provider) DeleteSnapshot(ctx context.Context, snapshot *compute.Provide
 // An error is reserved for the case where the command could not be run at all,
 // which Temporal's activity retries then handle.
 func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
-	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeCrafting, command.OptionWorkingDirectory); err != nil {
+	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeCrafting, supportedOptions); err != nil {
 		return nil, err
 	}
 	ref, err := p.target(status)

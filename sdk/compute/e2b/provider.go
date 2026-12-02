@@ -281,8 +281,11 @@ func (p *e2bProvider) DeleteSnapshot(ctx context.Context, snapshot *compute.Prov
 	return fmt.Errorf("e2b: DELETE %s returned %d - %s", path, resp.StatusCode, body)
 }
 
+// supportedOptions are the command options this provider honors.
+const supportedOptions = command.WorkingDirectory | command.Env | command.Stdin | command.Args
+
 func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
-	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeE2B, command.OptionWorkingDirectory, command.OptionEnv, command.OptionStdin, command.OptionArgs); err != nil {
+	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeE2B, supportedOptions); err != nil {
 		return nil, err
 	}
 	sandboxID, clientID, err := parseInstanceID(status.InstanceID)

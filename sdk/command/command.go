@@ -10,13 +10,47 @@ import (
 	"unicode/utf8"
 )
 
-// Option names, as they appear in the contract and in UnsupportedError.
+// Option names, as they appear in the JSON encoding of Options and in UnsupportedError.Options.
 const (
 	OptionWorkingDirectory = "working_directory"
 	OptionEnv              = "env"
 	OptionStdin            = "stdin"
 	OptionArgs             = "args"
 )
+
+// OptionSet is a set of options, used by providers to declare the options they honor.
+// Its bit values never leave the process; only option names are serialized.
+type OptionSet uint
+
+const (
+	WorkingDirectory OptionSet = 1 << iota
+	Env
+	Stdin
+	Args
+
+	// NoOptions is the set of a provider that honors no options.
+	NoOptions OptionSet = 0
+)
+
+// optionNames maps each option to its name.
+var optionNames = map[OptionSet]string{
+	WorkingDirectory: OptionWorkingDirectory,
+	Env:              OptionEnv,
+	Stdin:            OptionStdin,
+	Args:             OptionArgs,
+}
+
+// Names returns the sorted names of the options in s.
+func (s OptionSet) Names() []string {
+	var names []string
+	for option, name := range optionNames {
+		if s&option != 0 {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
 
 // MaxStdinBytes is the largest stdin payload.
 const MaxStdinBytes = 1 << 20
@@ -30,25 +64,25 @@ type Options struct {
 	Args             []string          `json:"args,omitzero"`  // non-nil runs the command as a program with these arguments, without a shell
 }
 
-// Set returns the names of the options that are set.
-func (o *Options) Set() []string {
-	var names []string
+// Set returns the options that are set.
+func (o *Options) Set() OptionSet {
+	var set OptionSet
 	if o == nil {
-		return names
+		return set
 	}
 	if o.WorkingDirectory != "" {
-		names = append(names, OptionWorkingDirectory)
+		set |= WorkingDirectory
 	}
 	if len(o.Env) > 0 {
-		names = append(names, OptionEnv)
+		set |= Env
 	}
 	if o.Stdin != nil {
-		names = append(names, OptionStdin)
+		set |= Stdin
 	}
 	if o.Args != nil {
-		names = append(names, OptionArgs)
+		set |= Args
 	}
-	return names
+	return set
 }
 
 // Validate rejects a malformed command or options.
