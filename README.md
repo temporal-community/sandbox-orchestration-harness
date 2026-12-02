@@ -226,6 +226,7 @@ of this harness will add the option to emulate unsupported options when possible
 
 - GKE gains working directory and env support with the agent-sandbox v1.0 client. This is a non-trivial upgrade to the currently-used version and will land in a future update.
 - Smol Machines Cloud runs commands without args in a login shell (`/bin/sh -lc`), so profile settings such as `PATH` apply. With args the program runs directly and they don't.
+- Baseten runs each command at most once, even across activity retries. If a retry can't confirm that an earlier attempt delivered the command's stdin, or sending stdin fails while the command is running, it kills the command and fails with a non-retryable `ApplicationError` of type `CommandOutcomeUnknown` (`compute.ErrorTypeCommandOutcomeUnknown`). The command may have run, so check its effects before running it again.
 - Blaxel's per-sandbox HTTP API supports stdin, however the SDK has no corresponding method. Until it does stdin will remain unspported here.
 
 ### Provider configuration

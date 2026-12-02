@@ -12,6 +12,9 @@ import (
 // ErrorTypeUnsupported is the ApplicationError type for an UnsupportedError.
 const ErrorTypeUnsupported = "Unsupported"
 
+// ErrorTypeCommandOutcomeUnknown is the ApplicationError type for a command that may or may not have run, and so is not retried.
+const ErrorTypeCommandOutcomeUnknown = "CommandOutcomeUnknown"
+
 // UnsupportedError reports an operation or options the provider or policy refuses.
 type UnsupportedError struct {
 	// Operation is the refused operation.

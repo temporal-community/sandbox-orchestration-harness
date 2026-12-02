@@ -462,3 +462,85 @@ func TestExecuteCommandRefusesArgs(t *testing.T) {
 		t.Fatalf("err = %v, want unsupported args", err)
 	}
 }
+
+func TestStdinFailures(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		execLost   bool   // the first exec response is lost after the process starts
+		stdinFails int    // status returned by the stdin write, if any
+		afterWrite string // process status reported after a failed write
+		wantErr    string // ApplicationError type, or "" for success
+		wantKill   bool
+		wantStdin  int // stdin writes received
+	}{
+		{name: "exec response lost", execLost: true, wantErr: compute.ErrorTypeCommandOutcomeUnknown, wantKill: true},
+		{name: "write fails while running", stdinFails: http.StatusServiceUnavailable, afterWrite: "running", wantErr: compute.ErrorTypeCommandOutcomeUnknown, wantKill: true, wantStdin: 1},
+		{name: "write fails after exit", stdinFails: http.StatusConflict, afterWrite: "completed", wantStdin: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var name string
+			started, killed, stdinWrites, execs := false, false, 0, 0
+			var server *httptest.Server
+			p, server := fakeBaseten(t, nil, func(w http.ResponseWriter, r *http.Request, route string) {
+				switch {
+				case route == "GET /v1/sandboxes/instances/temporal-1":
+					fmt.Fprint(w, sandboxJSON(server, "temporal-1", "DEPLOYED"))
+				case route == "POST /sbx/process":
+					var body map[string]any
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					name, _ = body["name"].(string)
+					started = true
+					if execs++; test.execLost && execs == 1 {
+						w.WriteHeader(http.StatusBadGateway)
+						fmt.Fprint(w, `{"error":"bad gateway"}`)
+						return
+					}
+					fmt.Fprintf(w, `{"name":%q,"status":"running"}`, name)
+				case started && route == "POST /sbx/process/"+name+"/stdin":
+					stdinWrites++
+					if test.stdinFails != 0 {
+						w.WriteHeader(test.stdinFails)
+						fmt.Fprint(w, `{"error":"stdin"}`)
+						return
+					}
+					fmt.Fprint(w, `{"message":"ok"}`)
+				case started && route == "DELETE /sbx/process/"+name+"/stdin":
+					fmt.Fprint(w, `{"message":"ok"}`)
+				case started && route == "DELETE /sbx/process/"+name+"/kill":
+					killed = true
+					fmt.Fprint(w, `{"message":"ok"}`)
+				case started && route == "GET /sbx/process/"+name+"/logs":
+					fmt.Fprint(w, `{"stdout":"ok","stderr":""}`)
+				case started && route == "GET /sbx/process/"+name:
+					status := "completed"
+					if test.afterWrite != "" && stdinWrites > 0 {
+						status = test.afterWrite
+					}
+					if killed {
+						status = "killed"
+					}
+					fmt.Fprintf(w, `{"name":%q,"status":%q,"exitCode":0}`, name, status)
+				case strings.HasPrefix(route, "GET /sbx/process/"):
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `{"error":"process not found"}`)
+				default:
+					t.Errorf("unexpected request %s", route)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			result, err := runActivity(t, func(ctx context.Context) (*compute.CommandResult, error) {
+				return p.ExecuteCommand(ctx, &compute.ProviderStatus{InstanceID: "temporal-1"}, "cat", &command.Options{Stdin: []byte("hello")})
+			})
+			if test.wantErr == "" {
+				if err != nil || result.Stdout != "ok" {
+					t.Fatalf("result = %+v, err = %v", result, err)
+				}
+			} else if !isFinal(err, test.wantErr) {
+				t.Fatalf("err = %v, want final %s", err, test.wantErr)
+			}
+			if killed != test.wantKill || stdinWrites != test.wantStdin || execs != 1 {
+				t.Fatalf("killed = %v, stdin writes = %d, execs = %d", killed, stdinWrites, execs)
+			}
+		})
+	}
+}

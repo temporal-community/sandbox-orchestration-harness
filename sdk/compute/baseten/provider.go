@@ -180,12 +180,9 @@ func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderS
 	if err != nil {
 		return nil, fmt.Errorf("baseten: execute command: %w", err)
 	}
-	// A process found already started is not written to again.
-	if started && request.Stdin {
-		if err := writeStdin(ctx, processes, command, options.Stdin); err != nil {
-			// The command would wait for input that a retry won't send.
-			_ = processes.Kill(context.WithoutCancel(ctx), sandbox.ProcessKillOptions{Identifier: command})
-			return nil, fmt.Errorf("baseten: send stdin: %w", err)
+	if request.Stdin {
+		if err := deliverStdin(ctx, processes, command, started, options.Stdin); err != nil {
+			return nil, err
 		}
 	}
 	// Wait rides out transient errors itself until the activity's deadline.
@@ -215,6 +212,40 @@ func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderS
 		return nil, temporal.NewNonRetryableApplicationError(message, "OutputTooLarge", nil)
 	}
 	return result, nil
+}
+
+// stdinDelivered is the heartbeat detail recording that a process received all its stdin.
+type stdinDelivered struct {
+	Process string `json:"process"`
+}
+
+// deliverStdin sends stdin to a process this attempt started, and records delivery so a later attempt can wait for it.
+// A process an earlier attempt started without recording delivery is killed, since it may be waiting for input no attempt can resend.
+func deliverStdin(ctx context.Context, processes *sandbox.ProcessService, name string, started bool, data []byte) error {
+	if !started {
+		var delivered stdinDelivered
+		if activity.IsActivity(ctx) && activity.HasHeartbeatDetails(ctx) && activity.GetHeartbeatDetails(ctx, &delivered) == nil && delivered.Process == name {
+			return nil
+		}
+		_ = processes.Kill(context.WithoutCancel(ctx), sandbox.ProcessKillOptions{Identifier: name})
+		return outcomeUnknown("an earlier attempt started the command but may not have delivered its stdin")
+	}
+	if err := writeStdin(ctx, processes, name, data); err != nil {
+		// A process that has exited stopped reading, as a command may before the end of its input.
+		if info, getErr := processes.Get(ctx, sandbox.ProcessGetOptions{Identifier: name}); getErr != nil || info.Status == sandbox.ProcessStatusRunning {
+			_ = processes.Kill(context.WithoutCancel(ctx), sandbox.ProcessKillOptions{Identifier: name})
+			return outcomeUnknown(fmt.Sprintf("sending stdin failed: %v", err))
+		}
+	}
+	if activity.IsActivity(ctx) {
+		activity.RecordHeartbeat(ctx, stdinDelivered{Process: name})
+	}
+	return nil
+}
+
+// outcomeUnknown reports a command that may have run, possibly with partial stdin, and was killed.
+func outcomeUnknown(reason string) error {
+	return temporal.NewNonRetryableApplicationError("baseten: command killed; it may have run, so it is not retried: "+reason, compute.ErrorTypeCommandOutcomeUnknown, nil)
 }
 
 // writeStdin writes data to the named process, if any, and closes its stdin.
