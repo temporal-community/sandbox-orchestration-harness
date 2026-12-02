@@ -41,14 +41,17 @@ func newModalProvider(config map[string]string) (compute.Provider, error) {
 // defaultLifetime is the sandbox lifetime used when the config sets none; Modal's own default is 5 minutes.
 const defaultLifetime = 24 * time.Hour
 
+// maxLifetime is the longest sandbox lifetime Modal accepts.
+const maxLifetime = 24 * time.Hour
+
 // parseLifetime reads the sandbox's maximum lifetime as a Go duration in whole seconds.
 func parseLifetime(value string) (time.Duration, error) {
 	if value == "" {
 		return defaultLifetime, nil
 	}
 	lifetime, err := time.ParseDuration(value)
-	if err != nil || lifetime < time.Second || lifetime%time.Second != 0 {
-		return 0, fmt.Errorf("modal: invalid lifetime %q: want a whole number of seconds such as 24h or 90m", value)
+	if err != nil || lifetime < time.Second || lifetime > maxLifetime || lifetime%time.Second != 0 {
+		return 0, fmt.Errorf("modal: invalid lifetime %q: want a whole number of seconds up to 24h, such as 90m", value)
 	}
 	return lifetime, nil
 }
@@ -146,6 +149,9 @@ func (p *modalProvider) DeleteSnapshot(ctx context.Context, snapshot *compute.Pr
 }
 
 func (p *modalProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
+	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeModal, command.OptionWorkingDirectory, command.OptionEnv, command.OptionStdin, command.OptionArgs); err != nil {
+		return nil, err
+	}
 	sb, err := p.client.Sandboxes.FromID(ctx, status.InstanceID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("modal: get sandbox: %w", err)
@@ -168,11 +174,13 @@ func (p *modalProvider) ExecuteCommand(ctx context.Context, status *compute.Prov
 	if err != nil {
 		return nil, fmt.Errorf("modal: exec command: %w", err)
 	}
-	if options != nil && options.Stdin != nil {
-		if err := writeStdin(proc.Stdin, options.Stdin); err != nil && !exitedEarly(err) {
-			return nil, fmt.Errorf("modal: write stdin: %w", err)
-		}
+	var stdin []byte
+	if options != nil {
+		stdin = options.Stdin
 	}
+	// Stdin is written alongside the output reads so neither side can block the other, and is always closed so the command sees end of input.
+	stdinDone := make(chan error, 1)
+	go func() { stdinDone <- writeStdin(proc.Stdin, stdin) }()
 	stdout, err := io.ReadAll(proc.Stdout)
 	if err != nil {
 		return nil, fmt.Errorf("modal: read stdout: %w", err)
@@ -185,6 +193,14 @@ func (p *modalProvider) ExecuteCommand(ctx context.Context, status *compute.Prov
 	if err != nil {
 		return nil, fmt.Errorf("modal: wait for command: %w", err)
 	}
+	select {
+	case err := <-stdinDone:
+		if err != nil && !exitedEarly(err) {
+			return nil, fmt.Errorf("modal: write stdin: %w", err)
+		}
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	return &compute.CommandResult{
 		Stdout:   string(stdout),
 		Stderr:   string(stderr),
@@ -192,10 +208,11 @@ func (p *modalProvider) ExecuteCommand(ctx context.Context, status *compute.Prov
 	}, nil
 }
 
-// writeStdin writes data to stdin, if any, and then closes it.
+// writeStdin writes data to stdin, if any, and then closes it, closing it even after a failed write.
 func writeStdin(stdin io.WriteCloser, data []byte) error {
 	if len(data) > 0 {
 		if _, err := stdin.Write(data); err != nil {
+			_ = stdin.Close()
 			return err
 		}
 	}

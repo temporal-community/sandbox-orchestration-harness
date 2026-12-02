@@ -51,6 +51,9 @@ func newE2BProvider(config map[string]string) (compute.Provider, error) {
 		return nil, fmt.Errorf("e2b: template-id required")
 	}
 
+	if _, ok := config["timeout"]; ok {
+		return nil, fmt.Errorf("e2b: the timeout setting is now named lifetime")
+	}
 	lifetime, err := parseLifetime(config["lifetime"])
 	if err != nil {
 		return nil, err
@@ -279,6 +282,9 @@ func (p *e2bProvider) DeleteSnapshot(ctx context.Context, snapshot *compute.Prov
 }
 
 func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
+	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeE2B, command.OptionWorkingDirectory, command.OptionEnv, command.OptionStdin, command.OptionArgs); err != nil {
+		return nil, err
+	}
 	sandboxID, clientID, err := parseInstanceID(status.InstanceID)
 	if err != nil {
 		return nil, err
@@ -301,16 +307,17 @@ func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.Provid
 	if options != nil && len(options.Env) > 0 {
 		config.Envs = options.Env
 	}
-	start := &process.StartRequest{Process: config}
 	sendStdin := options != nil && options.Stdin != nil
-	if sendStdin {
-		start.Stdin = proto.Bool(true)
-	}
+	// Without stdin the process gets none, so a command that reads it sees end of input rather than waiting forever.
+	start := &process.StartRequest{Process: config, Stdin: proto.Bool(sendStdin)}
 	req := connect.NewRequest(start)
 	// envd authenticates via HTTP Basic auth with the sandbox user.
 	req.Header().Set("Authorization", envdBasicAuth("user"))
 
-	stream, err := client.Start(ctx, req)
+	// A failed stdin send cancels the stream, since the process would otherwise wait for input that never arrives.
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	stream, err := client.Start(streamCtx, req)
 	if err != nil {
 		return nil, fmt.Errorf("e2b: start process: %w", err)
 	}
@@ -318,6 +325,8 @@ func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.Provid
 
 	var stdout, stderr strings.Builder
 	var exitCode int32
+	var pid uint32
+	ended := false
 
 	// Stdin is sent from a goroutine so a command that fills its output pipe while reading input can't deadlock.
 	stdinCtx, cancelStdin := context.WithCancel(ctx)
@@ -329,9 +338,18 @@ func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.Provid
 		if event == nil {
 			continue
 		}
-		if started := event.GetStart(); started != nil && sendStdin && stdinDone == nil {
-			stdinDone = make(chan error, 1)
-			go func(pid uint32) { stdinDone <- writeStdin(stdinCtx, client, pid, options.Stdin) }(started.GetPid())
+		if started := event.GetStart(); started != nil && stdinDone == nil {
+			pid = started.GetPid()
+			if sendStdin {
+				stdinDone = make(chan error, 1)
+				go func() {
+					err := writeStdin(stdinCtx, client, pid, options.Stdin)
+					if !stdinDelivered(err) {
+						cancelStream()
+					}
+					stdinDone <- err
+				}()
+			}
 		}
 		if d := event.GetData(); d != nil {
 			stdout.Write(d.GetStdout())
@@ -339,17 +357,24 @@ func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.Provid
 		}
 		if end := event.GetEnd(); end != nil {
 			exitCode = end.GetExitCode()
+			ended = true
+		}
+	}
+	if stdinDone != nil {
+		// Once the process has ended, a send still in flight is moot.
+		cancelStdin()
+		if err := <-stdinDone; !stdinDelivered(err) {
+			if !ended {
+				killProcess(ctx, client, pid)
+			}
+			return nil, fmt.Errorf("e2b: send stdin: %w", err)
 		}
 	}
 	if err := stream.Err(); err != nil {
 		return nil, fmt.Errorf("e2b: process stream: %w", err)
 	}
-	if stdinDone != nil {
-		// The process has ended, so a send still in flight is moot.
-		cancelStdin()
-		if err := <-stdinDone; err != nil && !errors.Is(err, context.Canceled) && connect.CodeOf(err) != connect.CodeNotFound {
-			return nil, fmt.Errorf("e2b: send stdin: %w", err)
-		}
+	if !ended {
+		return nil, errors.New("e2b: process stream ended without an exit status")
 	}
 
 	return &compute.CommandResult{
@@ -357,6 +382,28 @@ func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.Provid
 		Stderr:   stderr.String(),
 		ExitCode: exitCode,
 	}, nil
+}
+
+// stdinDelivered reports whether a stdin send ended without losing input the process could still read.
+// Canceled means the process ended or the activity stopped first; NotFound and FailedPrecondition mean it exited or closed stdin.
+func stdinDelivered(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return true
+	}
+	code := connect.CodeOf(err)
+	return code == connect.CodeNotFound || code == connect.CodeFailedPrecondition
+}
+
+// killProcess makes a best-effort attempt to kill the process with the given PID.
+func killProcess(ctx context.Context, client processconnect.ProcessClient, pid uint32) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	req := connect.NewRequest(&process.SendSignalRequest{
+		Process: &process.ProcessSelector{Selector: &process.ProcessSelector_Pid{Pid: pid}},
+		Signal:  process.Signal_SIGNAL_SIGKILL,
+	})
+	req.Header().Set("Authorization", envdBasicAuth("user"))
+	_, _ = client.SendSignal(ctx, req)
 }
 
 // stdinChunkBytes keeps each SendInput message small.

@@ -133,7 +133,7 @@ func (p *agentCoreRuntimeProvider) DeleteSnapshot(_ context.Context, _ *compute.
 }
 
 func (p *agentCoreRuntimeProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
-	if err := compute.RefuseCommandOptions(options, compute.ProviderTypeAgentCoreRuntime, command.OptionWorkingDirectory, command.OptionEnv, command.OptionStdin, command.OptionArgs); err != nil {
+	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeAgentCoreRuntime); err != nil {
 		return nil, err
 	}
 	timeout := int32(300)

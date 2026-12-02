@@ -101,7 +101,8 @@ Options are checked before anything is sent to the sandbox. An invalid option fa
 
 - The working directory must be an absolute path.
 - Environment variable names must match `^[A-Za-z_][A-Za-z0-9_]*$`.
-- The working directory, environment values and arguments must be valid UTF-8 without NUL bytes.
+- The command, working directory, environment values and arguments must be valid UTF-8 without NUL bytes.
+- With args, the command must name a program.
 - Stdin is limited to 1 MiB (`command.MaxStdinBytes`). Larger payloads should use the (forthcoming) Process API. An empty slice closes stdin without writing to it.
 
 A provider that can't honor an option fails the command with a non-retryable `ApplicationError` of type `Unsupported` (`compute.ErrorTypeUnsupported`), before the command runs. `sandbox.AsUnsupported` returns its details:
@@ -327,7 +328,7 @@ export SANDBOX_PROVIDER_CONFIG='{"template":"agent-sandbox","workspace":"dev","d
 | Key           | Description                                                  |
 | ------------- | ------------------------------------------------------------ |
 | `template-id` | E2B sandbox template ID. API key is read from `E2B_API_KEY`. |
-| `lifetime`    | Sandbox maximum lifetime as a Go duration (default: `1h`)    |
+| `lifetime`    | Sandbox maximum lifetime as a Go duration (default: `1h`). Replaces the `timeout` setting from v1. |
 
 **Daytona** — `compute.ProviderTypeDaytona`
 
@@ -348,7 +349,7 @@ export SANDBOX_PROVIDER_CONFIG='{"template":"agent-sandbox","workspace":"dev","d
 | ---------- | ------------------------------------------------------------------------------- |
 | `image`    | Container image reference (required)                                            |
 | `app-name` | Modal app name (default: `temporal-sandbox-example`)                            |
-| `lifetime` | Sandbox maximum lifetime as a Go duration (default: `24h`; Modal's own is `5m`) |
+| `lifetime` | Sandbox maximum lifetime as a Go duration, up to `24h` (default: `24h`) |
 
 **GKE Agent Sandbox** — `compute.ProviderTypeGKEAgentSandbox`
 
@@ -471,7 +472,7 @@ to `compute.ProviderTypeBaseten` with `"image": "baseten/base-image:latest"`.
 
 1. Create a package under `sdk/compute/<name>/`.
 2. Implement `compute.Provider`. Return `errors.ErrUnsupported` for unimplemented operations.
-   In `ExecuteCommand`, pass each option in `command.Options` to the provider's API, or refuse it before contacting the provider with `compute.RefuseCommandOptions(options, myType, command.OptionStdin, ...)`. Never ignore an option.
+   `ExecuteCommand` starts with `compute.RefuseUnsupportedOptions(options, myType, command.OptionWorkingDirectory, ...)`, listing the options the provider honors, so any other option is refused before the provider is contacted. Pass each honored option to the provider's API.
 3. Call `compute.Register(myType, constructor)` in an `init()` function.
 4. Blank-import the package wherever you register workers.
 

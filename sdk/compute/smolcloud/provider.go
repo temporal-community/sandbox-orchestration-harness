@@ -236,7 +236,7 @@ func (p *provider) DeleteSnapshot(ctx context.Context, snapshot *compute.Provide
 }
 
 func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
-	if err := compute.RefuseCommandOptions(options, providerType, command.OptionWorkingDirectory, command.OptionEnv, command.OptionStdin); err != nil {
+	if err := compute.RefuseUnsupportedOptions(options, providerType, command.OptionArgs); err != nil {
 		return nil, err
 	}
 	id, err := p.machineID(status)

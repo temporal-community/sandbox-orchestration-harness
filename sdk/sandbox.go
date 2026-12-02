@@ -209,8 +209,8 @@ func (b *sandboxBase) ExecuteCommand(ctx workflow.Context, cmd string, opts ...E
 	for _, o := range opts {
 		o(cfg)
 	}
-	// Options are checked here too, because payload encoding replaces invalid UTF-8 before the sandbox sees it.
-	if err := cfg.options.Validate(); err != nil {
+	// The command is checked here too, because payload encoding replaces invalid UTF-8 before the sandbox sees it.
+	if err := command.Validate(cmd, cfg.options); err != nil {
 		return nil, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidArgument", err)
 	}
 	updateID, err := sideEffectUUID(ctx)

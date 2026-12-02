@@ -54,11 +54,11 @@ func (e *UnsupportedError) Is(target error) bool {
 	return target == errors.ErrUnsupported
 }
 
-// RefuseCommandOptions returns an UnsupportedError naming every option in refused that options sets, or nil.
-func RefuseCommandOptions(options *command.Options, provider ProviderType, refused ...string) error {
+// RefuseUnsupportedOptions returns an UnsupportedError naming every option that options sets and supported omits, or nil.
+func RefuseUnsupportedOptions(options *command.Options, provider ProviderType, supported ...string) error {
 	var names []string
 	for _, name := range options.Set() {
-		if slices.Contains(refused, name) {
+		if !slices.Contains(supported, name) {
 			names = append(names, name)
 		}
 	}

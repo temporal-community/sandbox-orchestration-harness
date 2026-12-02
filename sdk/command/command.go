@@ -51,6 +51,17 @@ func (o *Options) Set() []string {
 	return names
 }
 
+// Validate rejects a malformed command or options.
+func Validate(cmd string, options *Options) error {
+	if err := validateText("command", cmd); err != nil {
+		return err
+	}
+	if cmd == "" && options != nil && options.Args != nil {
+		return fmt.Errorf("command must name a program when args are set")
+	}
+	return options.Validate()
+}
+
 // Validate rejects malformed options.
 func (o *Options) Validate() error {
 	if o == nil {

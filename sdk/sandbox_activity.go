@@ -213,11 +213,12 @@ func (a *sandboxActivities) SendSandboxDeleteSnapshot(ctx context.Context, input
 func wrapUpdateError(err error) error {
 	var appErr *temporal.ApplicationError
 	if errors.As(err, &appErr) {
+		// The copy takes appErr's own cause rather than appErr, so the message appears once.
 		if appErr.Type() == compute.ErrorTypeUnsupported {
 			unsupported, _ := AsUnsupported(appErr)
-			return temporal.NewNonRetryableApplicationError(appErr.Message(), appErr.Type(), appErr, *unsupported)
+			return temporal.NewNonRetryableApplicationError(appErr.Message(), appErr.Type(), errors.Unwrap(appErr), *unsupported)
 		}
-		return temporal.NewNonRetryableApplicationError(appErr.Message(), appErr.Type(), appErr)
+		return temporal.NewNonRetryableApplicationError(appErr.Message(), appErr.Type(), errors.Unwrap(appErr))
 	}
 	var notFound *serviceerror.NotFound
 	if errors.As(err, &notFound) {

@@ -146,7 +146,7 @@ func (p *provider) DeleteSnapshot(context.Context, *compute.ProviderSnapshot) er
 
 func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (_ *compute.CommandResult, err error) {
 	defer finalClientError(&err)
-	if err := compute.RefuseCommandOptions(options, providerType, command.OptionArgs); err != nil {
+	if err := compute.RefuseUnsupportedOptions(options, providerType, command.OptionWorkingDirectory, command.OptionEnv, command.OptionStdin); err != nil {
 		return nil, err
 	}
 	name, err := instanceName(status)

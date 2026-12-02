@@ -3,6 +3,7 @@ package sandbox
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
@@ -47,5 +48,16 @@ func TestAsUnsupported(t *testing.T) {
 				t.Fatalf("AsUnsupported = %+v, %v; want %+v", got, ok, *test.want)
 			}
 		})
+	}
+}
+
+func TestWrapUpdateErrorKeepsMessageOnce(t *testing.T) {
+	refusal := temporal.NewNonRetryableApplicationError("refused", compute.ErrorTypeUnsupported, nil, compute.UnsupportedError{Reason: "refused"})
+	other := temporal.NewApplicationError("gone", "Other", errors.New("cause"))
+	for _, err := range []error{refusal, other} {
+		got := encoded(wrapUpdateError(encoded(err))).Error()
+		if want := encoded(err).Error(); strings.Count(got, "refused")+strings.Count(got, "gone") != 1 || !strings.Contains(got, "retryable: false") {
+			t.Errorf("caller sees %q, from %q", got, want)
+		}
 	}
 }

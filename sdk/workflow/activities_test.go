@@ -39,8 +39,13 @@ func TestProviderErrorClassification(t *testing.T) {
 				}
 				return
 			}
+			// Unsupported carries its error as details instead of a cause, so the message isn't repeated.
+			wantCause := test.err
+			if test.typ == compute.ErrorTypeUnsupported {
+				wantCause = nil
+			}
 			var app *temporal.ApplicationError
-			if !errors.As(got, &app) || app.Type() != test.typ || !app.NonRetryable() || app.Unwrap() != test.err {
+			if !errors.As(got, &app) || app.Type() != test.typ || !app.NonRetryable() || app.Unwrap() != wantCause {
 				t.Fatalf("classification lost type, retry flag or cause: %v", got)
 			}
 			if test.typ == compute.ErrorTypeUnsupported {

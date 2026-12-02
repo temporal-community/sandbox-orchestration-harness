@@ -83,3 +83,23 @@ func TestArgsSurviveJSON(t *testing.T) {
 		t.Fatalf("Set() = %v, want [args]", got)
 	}
 }
+
+func TestValidateCommand(t *testing.T) {
+	for _, test := range []struct {
+		cmd     string
+		options *Options
+		valid   bool
+	}{
+		{cmd: "ls", valid: true},
+		{cmd: "", valid: true},
+		{cmd: "ls", options: &Options{Args: []string{}}, valid: true},
+		{cmd: "", options: &Options{Args: []string{}}},
+		{cmd: "ls\x00"},
+		{cmd: "\xff"},
+		{cmd: "ls", options: &Options{WorkingDirectory: "rel"}},
+	} {
+		if err := Validate(test.cmd, test.options); (err == nil) != test.valid {
+			t.Errorf("Validate(%q, %+v) = %v, want valid %v", test.cmd, test.options, err, test.valid)
+		}
+	}
+}

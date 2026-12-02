@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
@@ -241,7 +242,7 @@ func (s *sandboxWorkflow) handleInit(ctx workflow.Context, inp SandboxInitInput)
 }
 
 func (s *sandboxWorkflow) validateExecuteCommand(inp SandboxExecuteCommandInput) error {
-	if err := inp.Options.Validate(); err != nil {
+	if err := command.Validate(inp.Command, inp.Options); err != nil {
 		return temporal.NewApplicationError(err.Error(), "InvalidArgument")
 	}
 	if s.lifecycle == sandboxPending || s.lifecycle == sandboxFailed || s.lifecycle == sandboxDeleted {

@@ -12,9 +12,10 @@ import (
 func wrapProviderError(err error) error {
 	if errors.Is(err, errors.ErrUnsupported) {
 		// A plain errors.ErrUnsupported travels as an UnsupportedError with only a Reason.
+		// The details carry everything, so the error isn't also attached as a cause that would repeat the message.
 		details := &compute.UnsupportedError{Reason: err.Error()}
 		errors.As(err, &details)
-		return temporal.NewNonRetryableApplicationError(err.Error(), compute.ErrorTypeUnsupported, err, *details)
+		return temporal.NewNonRetryableApplicationError(err.Error(), compute.ErrorTypeUnsupported, nil, *details)
 	}
 	if errors.Is(err, compute.ErrInvalidResourceBinding) {
 		return wrapProviderConfig(err)

@@ -22,3 +22,10 @@ func TestParseLifetime(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectsOldTimeoutSetting(t *testing.T) {
+	t.Setenv("E2B_API_KEY", "key")
+	if _, err := newE2BProvider(map[string]string{"template-id": "t", "timeout": "24h"}); err == nil {
+		t.Fatal("old timeout setting accepted")
+	}
+}
