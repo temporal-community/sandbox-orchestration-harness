@@ -4,6 +4,8 @@ A Go example for running shell commands inside ephemeral, isolated compute envir
 
 ## Architecture
 
+The [native skill example](examples/native-skill/README.md) runs a packaged skill and helper in local Docker compute through a Python Connector. It uses synthetic inputs and a local model fixture.
+
 The repository is a Go workspace with one library module and several example modules:
 
 | Module | Role |

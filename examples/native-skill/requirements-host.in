@@ -1,0 +1,3 @@
+claude-agent-sdk==0.2.168
+temporalio==1.36.0
+pyright==1.1.403
