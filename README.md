@@ -33,6 +33,8 @@ The repository is a Go workspace with one library module and several example mod
 8. `Snapshot` captures the sandbox state and returns an opaque `*compute.ProviderSnapshot`; the workflow updates its internal suspended/deleted state accordingly.
 9. When the workflow calls `sbx.Stop(ctx)`, a `sandbox-stop` signal causes `SandboxWorkflow` to run `StopSandbox` and exit.
 
+`SandboxWorkflow` accepts one initialization at a time. It rejects a competing `sandbox-init` Update before policy changes or allocation.
+
 ```
 Parent workflow
   │
