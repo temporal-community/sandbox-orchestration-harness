@@ -17,6 +17,7 @@ import (
 
 	sandboxclient "sigs.k8s.io/agent-sandbox/clients/go/sandbox"
 
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 )
 
@@ -223,7 +224,13 @@ func (p *gkeAgentSandboxProvider) DeleteSnapshot(ctx context.Context, snapshot *
 	return nil
 }
 
-func (p *gkeAgentSandboxProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string) (*compute.CommandResult, error) {
+// supportedOptions are the command options this provider honors.
+const supportedOptions = command.NoOptions
+
+func (p *gkeAgentSandboxProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
+	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeGKEAgentSandbox, supportedOptions); err != nil {
+		return nil, err
+	}
 	sb, err := p.client.GetSandbox(ctx, status.InstanceID, p.namespace)
 	if err != nil {
 		return nil, fmt.Errorf("gke-agent-sandbox: get sandbox: %w", err)

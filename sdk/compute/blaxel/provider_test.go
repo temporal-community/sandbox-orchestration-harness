@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
@@ -111,6 +113,7 @@ func TestLifecycleAndSnapshot(t *testing.T) {
 			w.WriteHeader(http.StatusAccepted)
 			fmt.Fprint(w, `{"message":"Standby requested"}`)
 		case route == "POST /sbx/process":
+			execed = nil
 			_ = json.NewDecoder(r.Body).Decode(&execed)
 			fmt.Fprint(w, `{"name":"proc-1","status":"running"}`)
 		case route == "GET /sbx/process/proc-1":
@@ -155,12 +158,21 @@ func TestLifecycleAndSnapshot(t *testing.T) {
 		created["metadata"].(map[string]any)["labels"].(map[string]any)["temporal-harness"] != "blaxel" {
 		t.Fatalf("create request: %v", created)
 	}
-	result, err := instance.ExecuteCommand(ctx, status, "exit 7")
+	result, err := instance.ExecuteCommand(ctx, status, "exit 7", nil)
 	if err != nil || result.ExitCode != 7 || result.Stdout != "hello" || result.Stderr != "oops" {
 		t.Fatalf("exec: %v %v", result, err)
 	}
-	if execed["command"] != "exit 7" || execed["keepAlive"] != true || execed["timeout"].(float64) < 50 {
+	if execed["command"] != "exit 7" || execed["keepAlive"] != true || execed["timeout"].(float64) < 50 || execed["workingDir"] != nil || execed["env"] != nil {
 		t.Fatalf("exec request: %v", execed)
+	}
+	if _, err := instance.ExecuteCommand(ctx, status, "exit 7", &command.Options{WorkingDirectory: "/work"}); err != nil || execed["workingDir"] != "/work" {
+		t.Fatalf("exec with working directory: %v %v", execed, err)
+	}
+	if _, err := instance.ExecuteCommand(ctx, status, "exit 7", &command.Options{Env: map[string]string{"FOO": "bar"}}); err != nil {
+		t.Fatal(err)
+	}
+	if env, _ := execed["env"].(map[string]any); len(env) != 1 || env["FOO"] != "bar" || execed["workingDir"] != nil {
+		t.Fatalf("exec with env: %v", execed)
 	}
 	// Suspend asks for standby and returns once the sandbox is there.
 	if err := instance.Suspend(ctx, status); err != nil || standby != "STANDBY" {
@@ -187,7 +199,7 @@ func TestLifecycleAndSnapshot(t *testing.T) {
 	if err := instance.DeleteSnapshot(ctx, snap); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 14 {
+	if len(calls) != 22 {
 		t.Fatalf("unexpected calls: %v", calls)
 	}
 }
@@ -331,7 +343,7 @@ func TestCommandRunsOncePerActivity(t *testing.T) {
 	}
 	result, err := runActivity(t, func(ctx context.Context) (*compute.CommandResult, error) {
 		attempts++
-		return p.ExecuteCommand(ctx, &compute.ProviderStatus{InstanceID: "temporal-1"}, "make deploy")
+		return p.ExecuteCommand(ctx, &compute.ProviderStatus{InstanceID: "temporal-1"}, "make deploy", nil)
 	})
 	if err != nil || result.ExitCode != 3 || result.Stdout != "deployed" || attempts != 2 || posts != 1 || !strings.HasPrefix(name, "temporal-") {
 		t.Fatalf("command must run once across attempts: attempts=%d posts=%d name=%q result=%+v err=%v", attempts, posts, name, result, err)
@@ -402,16 +414,16 @@ func TestNothingRepeatedOrPartial(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	status := &compute.ProviderStatus{InstanceID: "temporal-1"}
-	if _, err := p.ExecuteCommand(ctx, status, "make deploy"); err == nil || len(commands) != 1 {
+	if _, err := p.ExecuteCommand(ctx, status, "make deploy", nil); err == nil || len(commands) != 1 {
 		t.Fatalf("command must be sent once and left to Temporal's retry: commands=%v err=%v", commands, err)
 	}
-	if result, err := p.ExecuteCommand(ctx, status, "yes | head -c 10000000"); !isFinal(err, "OutputTooLarge") || !strings.Contains(err.Error(), "truncated") || polls != 2 {
+	if result, err := p.ExecuteCommand(ctx, status, "yes | head -c 10000000", nil); !isFinal(err, "OutputTooLarge") || !strings.Contains(err.Error(), "truncated") || polls != 2 {
 		t.Fatalf("truncated output returned: polls=%d result=%+v err=%v", polls, result, err)
 	}
-	if result, err := p.ExecuteCommand(ctx, status, "cat page.html"); !isFinal(err, "OutputTooLarge") || !strings.Contains(err.Error(), "limit") {
+	if result, err := p.ExecuteCommand(ctx, status, "cat page.html", nil); !isFinal(err, "OutputTooLarge") || !strings.Contains(err.Error(), "limit") {
 		t.Fatalf("output over Temporal's payload limit returned: result=%t err=%v", result != nil, err)
 	}
-	if result, err := p.ExecuteCommand(ctx, status, "sleep 900"); !isFinal(err, "CommandKilled") {
+	if result, err := p.ExecuteCommand(ctx, status, "sleep 900", nil); !isFinal(err, "CommandKilled") {
 		t.Fatalf("killed command returned or left to retry: result=%+v err=%v", result, err)
 	}
 	if _, _, err := p.Snapshot(ctx, status); err == nil || snapshots != 1 {
@@ -448,7 +460,7 @@ func TestRejectedCredentialsAreFinal(t *testing.T) {
 	if _, err := p.Start(ctx, "queue-1"); !isFinal(err, "Unauthorized") {
 		t.Fatalf("start with a rejected workspace left to retry: %v", err)
 	}
-	if _, err := p.ExecuteCommand(ctx, status, "true"); !isFinal(err, "Unauthorized") {
+	if _, err := p.ExecuteCommand(ctx, status, "true", nil); !isFinal(err, "Unauthorized") {
 		t.Fatalf("command with a rejected key left to retry: %v", err)
 	}
 	// Only the snapshot feature's own 403 means snapshots are unsupported.
@@ -479,7 +491,7 @@ func TestRejectedRequestsAreFinal(t *testing.T) {
 	if _, err := p.Start(ctx, "queue-1"); !isFinal(err, "InvalidRequest") {
 		t.Fatalf("start with an unsupported image left to retry: %v", err)
 	}
-	if _, err := p.ExecuteCommand(ctx, &compute.ProviderStatus{InstanceID: "temporal-1"}, "true"); !isFinal(err, "NotFound") {
+	if _, err := p.ExecuteCommand(ctx, &compute.ProviderStatus{InstanceID: "temporal-1"}, "true", nil); !isFinal(err, "NotFound") {
 		t.Fatalf("command in a missing sandbox left to retry: %v", err)
 	}
 }
@@ -536,5 +548,21 @@ func TestInvalidConfigAndCredentialIsolation(t *testing.T) {
 	}
 	if _, err := p.Start(context.Background(), ""); err == nil {
 		t.Fatal("empty task queue accepted")
+	}
+}
+
+func TestExecuteCommandRefusesStdin(t *testing.T) {
+	_, err := (&provider{}).ExecuteCommand(context.Background(), &compute.ProviderStatus{}, "ls", &command.Options{Stdin: []byte("in")})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"stdin"}) {
+		t.Fatalf("err = %v, want unsupported stdin", err)
+	}
+}
+
+func TestExecuteCommandRefusesArgs(t *testing.T) {
+	_, err := (&provider{}).ExecuteCommand(context.Background(), &compute.ProviderStatus{}, "ls", &command.Options{Args: []string{"-l"}})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"args"}) {
+		t.Fatalf("err = %v, want unsupported args", err)
 	}
 }

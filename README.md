@@ -2,14 +2,24 @@
 
 A Go example for running shell commands inside ephemeral, isolated compute environments from Temporal workflows. Workflow developers create a sandbox, run commands in it, and let the SDK handle provisioning, suspend/resume, snapshot/fork, and teardown — all driven by a long-lived child workflow that manages the sandbox lifecycle.
 
+## v2 Development
+
+Version 2 of the Sandbox Orchestration Harness is under active development on the main branch. It is a clean break from v1 and is not compatible with it:
+
+- Sandbox workflows started on v1 can't be replayed or continued by v2 Workers. Let them finish on v1 Workers.
+- Don't run v1 and v2 Workers on the same Task Queue. Use Worker Versioning to keep each sandbox workflow and its activities on the version that started it.
+- Workflow, update, activity and error payloads have changed. Callers must move to v2 at the same time as their Workers.
+
+For Version 1, please continue to use the [v1 branch](https://github.com/temporal-community/sandbox-orchestration-harness/tree/v1).
+
 ## Architecture
 
 The repository is a Go workspace with one library module and several example modules:
 
-| Module | Role |
-|--------|------|
-| `sdk/` | Public API — `NewSandbox`, `ExecuteCommand`, `Suspend`, `Resume`, `Snapshot`, `Stop`, `AttachToSandbox` |
-| `examples/*/` | Runnable example workflows |
+| Module        | Role                                                                                                    |
+| ------------- | ------------------------------------------------------------------------------------------------------- |
+| `sdk/`        | Public API — `NewSandbox`, `ExecuteCommand`, `Suspend`, `Resume`, `Snapshot`, `Stop`, `AttachToSandbox` |
+| `examples/*/` | Runnable example workflows                                                                              |
 
 ### How it works
 
@@ -74,6 +84,41 @@ sandbox.NewSandbox(ctx, provider,
 )
 ```
 
+### Command options
+
+```go
+result, err := sbx.ExecuteCommand(ctx, "make test",
+    sandbox.WithWorkingDirectory("/workspace/app"),   // run in this directory instead of the provider's default
+    sandbox.WithEnv(map[string]string{"CI": "true"}), // add to the sandbox's own environment
+    sandbox.WithStdin([]byte("y\n")),                 // write to stdin, then close it
+)
+
+// Run a program directly, without a shell; the command is the program and each argument is passed as-is.
+result, err = sbx.ExecuteCommand(ctx, "grep", sandbox.WithArgs("-r", "TODO: fix $HOME", "src"))
+```
+
+Each provider either honors an option or refuses it; none are ignored. See [Command option support](#command-option-support) for which providers honor which options.
+
+Options are checked before anything is sent to the sandbox. An invalid option fails with a non-retryable `ApplicationError` of type `InvalidArgument`:
+
+- The working directory must be an absolute path.
+- Environment variable names must match `^[A-Za-z_][A-Za-z0-9_]*$`.
+- The command, working directory, environment values and arguments must be valid UTF-8 without NUL bytes.
+- With args, the command must name a program.
+- Stdin is limited to 256 KiB (`command.MaxStdinBytes`). Stdin is recorded in workflow history, in both the calling workflow and the sandbox workflow, so it counts toward their history size limits. Larger payloads should use the (forthcoming) Process API. An empty slice closes stdin without writing to it.
+
+A provider that can't honor an option fails the command with a non-retryable `ApplicationError` of type `Unsupported` (`compute.ErrorTypeUnsupported`), before the command runs. `sandbox.AsUnsupported` returns its details:
+
+```go
+result, err := sbx.ExecuteCommand(ctx, "make test", sandbox.WithStdin(input))
+if details, ok := sandbox.AsUnsupported(err); ok {
+    // details.Operation is compute.OperationExec, details.Options is []string{"stdin"},
+    // and details.Provider names the provider that refused.
+}
+```
+
+_Important:_ Environment values and stdin are stored in the workflow history of both the calling workflow and the sandbox workflow. To pass secrets, encrypt payloads with a [payload codec](https://docs.temporal.io/payload-codec).
+
 ### Suspend and resume
 
 ```go
@@ -124,31 +169,31 @@ err := sandbox.Register(w, temporalClient)
 
 Nine providers are included. All implement `compute.Provider` and self-register via `init()`. Methods not supported by a provider return `errors.ErrUnsupported`.
 
-| Provider | Type constant | Blank-import |
-|----------|--------------|--------------|
-| Crafting | `compute.ProviderTypeCrafting` | `sdk/compute/crafting` |
-| Smol Machines Cloud | `compute.ProviderTypeSmolCloud` | `sdk/compute/smolcloud` |
-| E2B | `compute.ProviderTypeE2B` | `sdk/compute/e2b` |
-| Daytona | `compute.ProviderTypeDaytona` | `sdk/compute/daytona` |
-| AgentCore Runtime | `compute.ProviderTypeAgentCoreRuntime` | `sdk/compute/agentcore` |
-| Modal | `compute.ProviderTypeModal` | `sdk/compute/modal` |
-| GKE Agent Sandbox | `compute.ProviderTypeGKEAgentSandbox` | `sdk/compute/gkeagentsandbox` |
-| Blaxel | `compute.ProviderTypeBlaxel` | `sdk/compute/blaxel` |
-| Baseten Sandboxes | `compute.ProviderTypeBaseten` | `sdk/compute/baseten` |
+| Provider            | Type constant                          | Blank-import                  |
+| ------------------- | -------------------------------------- | ----------------------------- |
+| Crafting            | `compute.ProviderTypeCrafting`         | `sdk/compute/crafting`        |
+| Smol Machines Cloud | `compute.ProviderTypeSmolCloud`        | `sdk/compute/smolcloud`       |
+| E2B                 | `compute.ProviderTypeE2B`              | `sdk/compute/e2b`             |
+| Daytona             | `compute.ProviderTypeDaytona`          | `sdk/compute/daytona`         |
+| AgentCore Runtime   | `compute.ProviderTypeAgentCoreRuntime` | `sdk/compute/agentcore`       |
+| Modal               | `compute.ProviderTypeModal`            | `sdk/compute/modal`           |
+| GKE Agent Sandbox   | `compute.ProviderTypeGKEAgentSandbox`  | `sdk/compute/gkeagentsandbox` |
+| Blaxel              | `compute.ProviderTypeBlaxel`           | `sdk/compute/blaxel`          |
+| Baseten Sandboxes   | `compute.ProviderTypeBaseten`          | `sdk/compute/baseten`         |
 
 ### Feature coverage
 
-| Provider | Start | Stop | Suspend | Resume | ExecuteCommand | Snapshot | StartFromSnapshot |
-|----------|:-----:|:----:|:-------:|:------:|:--------------:|:--------:|:-----------------:|
-| Crafting | ✓ | ✓ | ✓ | ✓ | ✓ | ✓‡ | ✓‡ |
-| Smol Machines Cloud | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| E2B | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Daytona | ✓ | ✓ | ✓ | ✓ | ✓ | | |
-| AgentCore Runtime | ✓ | ✓ | ✓ | ✓ | ✓ | | |
-| Modal | ✓ | ✓ | | | ✓ | ✓ | ✓ |
-| GKE Agent Sandbox | ✓ | ✓ | | | ✓ | ✓† | ✓† |
-| Blaxel | ✓ | ✓ | ✓§ | ✓§ | ✓ | ✓¶ | ✓¶ |
-| Baseten Sandboxes | ✓ | ✓ | | | ✓ | | |
+| Provider            | Start | Stop | Suspend | Resume | ExecuteCommand | Snapshot | StartFromSnapshot |
+| ------------------- | :---: | :--: | :-----: | :----: | :------------: | :------: | :---------------: |
+| Crafting            |   ✓   |  ✓   |    ✓    |   ✓    |       ✓        |    ✓‡    |        ✓‡         |
+| Smol Machines Cloud |   ✓   |  ✓   |    ✓    |   ✓    |       ✓        |    ✓     |         ✓         |
+| E2B                 |   ✓   |  ✓   |    ✓    |   ✓    |       ✓        |    ✓     |         ✓         |
+| Daytona             |   ✓   |  ✓   |    ✓    |   ✓    |       ✓        |          |                   |
+| AgentCore Runtime   |   ✓   |  ✓   |    ✓    |   ✓    |       ✓        |          |                   |
+| Modal               |   ✓   |  ✓   |         |        |       ✓        |    ✓     |         ✓         |
+| GKE Agent Sandbox   |   ✓   |  ✓   |         |        |       ✓        |    ✓†    |        ✓†         |
+| Blaxel              |   ✓   |  ✓   |   ✓§    |   ✓§   |       ✓        |    ✓¶    |        ✓¶         |
+| Baseten Sandboxes   |   ✓   |  ✓   |         |        |       ✓        |          |                   |
 
 Providers without native Suspend/Resume (Modal, GKE) automatically get suspend support through the snapshot fallback: when the SDK's idle-timeout or explicit `Suspend` call hits `ErrUnsupported`, the workflow snapshots the sandbox, stops it, and later restores it via `StartFromSnapshot`. No extra configuration is required — the fallback is transparent as long as the provider supports both `Snapshot` and `StartFromSnapshot`.
 
@@ -159,6 +204,32 @@ Providers without native Suspend/Resume (Modal, GKE) automatically get suspend s
 § Blaxel `Suspend` asks the sandbox for standby, which keeps memory and filesystem, and returns once Blaxel reports it on standby; a sandbox whose API predates `POST /standby` goes on standby by itself about 30 seconds after its last request. `Resume` is a no-op: the next request resumes the sandbox. Baseten has no standby API, so its `Suspend` and `Resume` return `ErrUnsupported`; it still puts a sandbox that stops receiving requests on standby by itself.
 
 ¶ Blaxel snapshots are in private preview and must be enabled for the workspace. In workspaces without them, `Snapshot`, `StartFromSnapshot` and `DeleteSnapshot` return `ErrUnsupported`.
+
+### Command option support
+
+✓ means the provider passes the option to its own API. A blank cell means the provider refuses the option with an `Unsupported` error. Future versions
+of this harness will add the option to emulate unsupported options when possible.
+
+| Provider            | Working directory | Env | Stdin | Args |
+| ------------------- | :---------------: | :-: | :---: | :--: |
+| Crafting            |        ✓\*        |     |       |      |
+| Smol Machines Cloud |                   |     |       |  ✓   |
+| E2B                 |         ✓         |  ✓  |   ✓   |  ✓   |
+| Daytona             |         ✓         |  ✓  |       |      |
+| AgentCore Runtime   |                   |     |       |      |
+| Modal               |         ✓         |  ✓  |   ✓   |  ✓   |
+| GKE Agent Sandbox   |                   |     |       |      |
+| Blaxel              |         ✓         |  ✓  |       |      |
+| Baseten Sandboxes   |         ✓         |  ✓  |   ✓   |      |
+
+\* A command's working directory overrides the provider's configured `exec-dir`.
+
+#### Notes
+
+- GKE gains working directory and env support with the agent-sandbox v1.0 client. This is a non-trivial upgrade to the currently-used version and will land in a future update.
+- Smol Machines Cloud runs commands without args in a login shell (`/bin/sh -lc`), so profile settings such as `PATH` apply. With args the program runs directly and they don't.
+- Baseten runs each command at most once, even across activity retries. If a retry can't confirm that an earlier attempt delivered the command's stdin, or sending stdin fails while the command is running, it kills the command and fails with a non-retryable `ApplicationError` of type `CommandOutcomeUnknown` (`compute.ErrorTypeCommandOutcomeUnknown`). The command may have run, so check its effects before running it again.
+- Blaxel's per-sandbox HTTP API supports stdin, however the SDK has no corresponding method. Until it does stdin will remain unspported here.
 
 ### Provider configuration
 
@@ -198,11 +269,11 @@ not need a Temporal worker.
 
 Bootstrap, lifecycle policy and branchability have separate configuration keys:
 
-| Key | Values and defaults |
-|-----|---------------------|
-| `bootstrap` | `worker` (default) supplies `TEMPORAL_TASK_QUEUE`; `none` sends an empty guest environment. |
-| `lifecycle` | `standard` (default) retains existing operations; `fresh` permits commands and stop, requires `NoIdleTimeout`, and refuses suspend, resume, snapshots and restore. |
-| `branchable` | `true` by default; `false` disables checkpoint creation and restore. Fresh lifecycle defaults to `false` and rejects explicit `true`. |
+| Key          | Values and defaults                                                                                                                                                |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bootstrap`  | `worker` (default) supplies `TEMPORAL_TASK_QUEUE`; `none` sends an empty guest environment.                                                                        |
+| `lifecycle`  | `standard` (default) retains existing operations; `fresh` permits commands and stop, requires `NoIdleTimeout`, and refuses suspend, resume, snapshots and restore. |
+| `branchable` | `true` by default; `false` disables checkpoint creation and restore. Fresh lifecycle defaults to `false` and rejects explicit `true`.                              |
 
 Go callers can import `smolcloud` and use `smolcloud.ConfigKeyBootstrap`, `smolcloud.ConfigKeyLifecycle` and `smolcloud.ConfigKeyBranchable` as map keys.
 
@@ -230,17 +301,17 @@ Requires the `cs` CLI on the worker host. A Crafting sandbox is a workspace plus
 
 The provider is a thin adapter over [`crafting-demo/lightweight-go-client`](https://github.com/crafting-demo/lightweight-go-client), a standalone Go client for Crafting sandboxes that carries the CLI mechanics and has no dependencies outside the standard library.
 
-| Key | Description |
-|-----|-------------|
-| `template` | Crafting Template new sandboxes are created from (required) |
-| `workspace` | Workspace workload used for commands and snapshots (required) |
-| `dependencies` | Comma-separated dependency workloads whose data is part of a snapshot |
-| `folder` / `snapshot-folder` / `org` / `region` | Placement (optional) |
-| `use-pool` | Claim from a Sandbox Pool for faster starts (default: `auto`) |
-| `snapshot-base` | Also capture the workspace root filesystem (default: `false`) |
-| `home-includes` / `home-excludes` | Paths captured in a home snapshot (default: all of `$HOME`) |
-| `exec-uid` / `exec-dir` | Identity and working directory for commands (default: uid 1000) |
-| `token` / `config-dir` | Service-account token and isolated CLI state. Omit `token` when the worker runs inside a Crafting sandbox and already has credentials |
+| Key                                             | Description                                                                                                                           |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `template`                                      | Crafting Template new sandboxes are created from (required)                                                                           |
+| `workspace`                                     | Workspace workload used for commands and snapshots (required)                                                                         |
+| `dependencies`                                  | Comma-separated dependency workloads whose data is part of a snapshot                                                                 |
+| `folder` / `snapshot-folder` / `org` / `region` | Placement (optional)                                                                                                                  |
+| `use-pool`                                      | Claim from a Sandbox Pool for faster starts (default: `auto`)                                                                         |
+| `snapshot-base`                                 | Also capture the workspace root filesystem (default: `false`)                                                                         |
+| `home-includes` / `home-excludes`               | Paths captured in a home snapshot (default: all of `$HOME`)                                                                           |
+| `exec-uid` / `exec-dir`                         | Identity and default working directory for commands (default: uid 1000); `WithWorkingDirectory` overrides the directory               |
+| `token` / `config-dir`                          | Service-account token and isolated CLI state. Omit `token` when the worker runs inside a Crafting sandbox and already has credentials |
 
 `sdk/compute/crafting/agent-sandbox.yaml` is a reference template with a workspace and a Postgres dependency. Create it once per organization:
 
@@ -257,36 +328,37 @@ export SANDBOX_PROVIDER_CONFIG='{"template":"agent-sandbox","workspace":"dev","d
 
 **E2B** — `compute.ProviderTypeE2B`
 
-| Key | Description |
-|-----|-------------|
+| Key           | Description                                                  |
+| ------------- | ------------------------------------------------------------ |
 | `template-id` | E2B sandbox template ID. API key is read from `E2B_API_KEY`. |
-| `timeout` | Sandbox timeout in seconds (default: 3600) |
+| `lifetime`    | Sandbox maximum lifetime as a Go duration (default: `1h`). Replaces the `timeout` setting from v1. |
 
 **Daytona** — `compute.ProviderTypeDaytona`
 
-| Key | Description |
-|-----|-------------|
-| `image` | Docker image to run (required) |
+| Key      | Description                      |
+| -------- | -------------------------------- |
+| `image`  | Docker image to run (required)   |
 | `region` | Daytona target region (optional) |
 
 **AgentCore Runtime** — `compute.ProviderTypeAgentCoreRuntime`
 
-| Key | Description |
-|-----|-------------|
+| Key                 | Description                            |
+| ------------------- | -------------------------------------- |
 | `agent-runtime-arn` | ARN of the AgentCore Runtime to invoke |
 
 **Modal** — `compute.ProviderTypeModal`
 
-| Key | Description |
-|-----|-------------|
-| `image` | Container image reference (required) |
-| `app-name` | Modal app name (default: `temporal-sandbox-example`) |
+| Key        | Description                                                                     |
+| ---------- | ------------------------------------------------------------------------------- |
+| `image`    | Container image reference (required)                                            |
+| `app-name` | Modal app name (default: `temporal-sandbox-example`)                            |
+| `lifetime` | Sandbox maximum lifetime as a Go duration, up to `24h` (default: `24h`) |
 
 **GKE Agent Sandbox** — `compute.ProviderTypeGKEAgentSandbox`
 
-| Key | Description |
-|-----|-------------|
-| `template` | Agent Sandbox template name (required) |
+| Key         | Description                               |
+| ----------- | ----------------------------------------- |
+| `template`  | Agent Sandbox template name (required)    |
 | `namespace` | Kubernetes namespace (default: `default`) |
 
 Snapshot operations require the `podsnapshot.gke.io/v1alpha1` CRDs and a gVisor-enabled node pool. Kubernetes credentials are resolved from the in-cluster service account or `$KUBECONFIG`.
@@ -305,11 +377,11 @@ provider := sandbox.Provider{
 }
 ```
 
-| Key | Description |
-|-----|-------------|
-| `image` | Blaxel sandbox image (default: `blaxel/base-image:latest`), or the name of a sandbox template in the workspace, such as `my-template`. Other registry images, such as `ubuntu:26.04`, are not accepted. |
-| `memory-mb` | Memory in MB, which also sets the CPU count (default: Blaxel's) |
-| `region` | Region such as `us-pdx-1` (default: `BL_REGION` on the worker, else chosen by Blaxel) |
+| Key         | Description                                                                                                                                                                                             |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `image`     | Blaxel sandbox image (default: `blaxel/base-image:latest`), or the name of a sandbox template in the workspace, such as `my-template`. Other registry images, such as `ubuntu:26.04`, are not accepted. |
+| `memory-mb` | Memory in MB, which also sets the CPU count (default: Blaxel's)                                                                                                                                         |
+| `region`    | Region such as `us-pdx-1` (default: `BL_REGION` on the worker, else chosen by Blaxel)                                                                                                                   |
 
 Commands run from the activity worker through the sandbox's HTTP API, so the
 image does not need a Temporal worker. Each command takes about 0.5 s longer
@@ -367,12 +439,12 @@ provider := sandbox.Provider{
 }
 ```
 
-| Key | Description |
-|-----|-------------|
-| `image` | Sandbox image with its tag (default: `baseten/base-image:latest`), a built-in image or one built in your team |
-| `memory-mb` | Memory in MB, which also sets the CPU count (default: Baseten's, 4096) |
-| `region` | Region such as `us-pdx-1` (default: Baseten's) |
-| `team-id` | Team to create sandboxes in; required only for API keys in more than one team |
+| Key         | Description                                                                                                   |
+| ----------- | ------------------------------------------------------------------------------------------------------------- |
+| `image`     | Sandbox image with its tag (default: `baseten/base-image:latest`), a built-in image or one built in your team |
+| `memory-mb` | Memory in MB, which also sets the CPU count (default: Baseten's, 4096)                                        |
+| `region`    | Region such as `us-pdx-1` (default: Baseten's)                                                                |
+| `team-id`   | Team to create sandboxes in; required only for API keys in more than one team                                 |
 
 Commands run from the activity worker through the sandbox's HTTP API, so the
 image does not need a Temporal worker. Each command takes about 0.5 s longer
@@ -403,6 +475,7 @@ to `compute.ProviderTypeBaseten` with `"image": "baseten/base-image:latest"`.
 
 1. Create a package under `sdk/compute/<name>/`.
 2. Implement `compute.Provider`. Return `errors.ErrUnsupported` for unimplemented operations.
+   Declare the command options the provider honors, such as `const supportedOptions = command.WorkingDirectory | command.Env` (or `command.NoOptions`). `ExecuteCommand` starts with `compute.RefuseUnsupportedOptions(options, myType, supportedOptions)`, so any other option is refused before the provider is contacted. Pass each honored option to the provider's API.
 3. Call `compute.Register(myType, constructor)` in an `init()` function.
 4. Blank-import the package wherever you register workers.
 
@@ -410,15 +483,15 @@ to `compute.ProviderTypeBaseten` with `"image": "baseten/base-image:latest"`.
 
 Each example is a self-contained Go module with a `starter` binary and a `worker` binary.
 
-| Example | What it shows |
-|---------|---------------|
-| `examples/file-management` | Sequential shell commands (create, read, list files) |
-| `examples/auto-suspend` | Auto-suspend via `WithIdleTimeout`; file persists across suspend/resume |
-| `examples/explicit-suspend-resume` | Manual `Suspend` and `Resume` calls |
-| `examples/shared-sandbox` | Two child workflows sharing one sandbox via `Ref`/`AttachToSandbox` |
-| `examples/detached-sandbox` | `CleanupDisabled` sandbox handed off to an independent workflow |
-| `examples/snapshot-fork` | Snapshot an origin sandbox then branch two independent forks from it |
-| `examples/database-fork` | Snapshot a sandbox that holds database state as well as files, then apply a different migration in each fork |
+| Example                            | What it shows                                                                                                |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `examples/file-management`         | Sequential shell commands (create, read, list files)                                                         |
+| `examples/auto-suspend`            | Auto-suspend via `WithIdleTimeout`; file persists across suspend/resume                                      |
+| `examples/explicit-suspend-resume` | Manual `Suspend` and `Resume` calls                                                                          |
+| `examples/shared-sandbox`          | Two child workflows sharing one sandbox via `Ref`/`AttachToSandbox`                                          |
+| `examples/detached-sandbox`        | `CleanupDisabled` sandbox handed off to an independent workflow                                              |
+| `examples/snapshot-fork`           | Snapshot an origin sandbox then branch two independent forks from it                                         |
+| `examples/database-fork`           | Snapshot a sandbox that holds database state as well as files, then apply a different migration in each fork |
 
 ### Running an example
 
