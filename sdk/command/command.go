@@ -52,8 +52,8 @@ func (s OptionSet) Names() []string {
 	return names
 }
 
-// MaxStdinBytes is the largest stdin payload.
-const MaxStdinBytes = 1 << 20
+// MaxStdinBytes is the largest stdin payload, kept small because stdin is recorded in workflow history.
+const MaxStdinBytes = 256 << 10
 
 var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 

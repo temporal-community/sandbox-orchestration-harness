@@ -105,7 +105,7 @@ Options are checked before anything is sent to the sandbox. An invalid option fa
 - Environment variable names must match `^[A-Za-z_][A-Za-z0-9_]*$`.
 - The command, working directory, environment values and arguments must be valid UTF-8 without NUL bytes.
 - With args, the command must name a program.
-- Stdin is limited to 1 MiB (`command.MaxStdinBytes`). Larger payloads should use the (forthcoming) Process API. An empty slice closes stdin without writing to it.
+- Stdin is limited to 256 KiB (`command.MaxStdinBytes`). Stdin is recorded in workflow history, in both the calling workflow and the sandbox workflow, so it counts toward their history size limits. Larger payloads should use the (forthcoming) Process API. An empty slice closes stdin without writing to it.
 
 A provider that can't honor an option fails the command with a non-retryable `ApplicationError` of type `Unsupported` (`compute.ErrorTypeUnsupported`), before the command runs. `sandbox.AsUnsupported` returns its details:
 
