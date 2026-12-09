@@ -128,7 +128,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  native-skill:
+  skill-demo:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -137,7 +137,7 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     defaults:
       run:
-        working-directory: examples/native-skill
+        working-directory: examples/skill-demo
         shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -146,7 +146,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: sdk/go.mod
-          cache-dependency-path: examples/native-skill/go.sum
+          cache-dependency-path: examples/skill-demo/go.sum
       - name: Install local tools
         run: |
           python3 -m venv "$RUNNER_TEMP/native-tools"
@@ -227,10 +227,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: native-skill-evidence
+          name: skill-demo-evidence
           path: |
             ${{ runner.temp }}/native-*.log
             ${{ runner.temp }}/native-*.json
-            examples/native-skill/.build/runtime.json
+            examples/skill-demo/.build/runtime.json
           if-no-files-found: ignore
           retention-days: 7

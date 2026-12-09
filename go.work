@@ -6,7 +6,7 @@ use (
 	./examples/detached-sandbox
 	./examples/explicit-suspend-resume
 	./examples/file-management
-	./examples/native-skill
+	./examples/skill-demo
 	./examples/shared-sandbox
 	./examples/snapshot-fork
 	./sdk

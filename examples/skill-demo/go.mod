@@ -1,4 +1,4 @@
-module github.com/temporal-community/sandbox-orchestration-harness/examples/native-skill
+module github.com/temporal-community/sandbox-orchestration-harness/examples/skill-demo
 
 go 1.26.2
 

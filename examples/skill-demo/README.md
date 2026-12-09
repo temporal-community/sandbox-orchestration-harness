@@ -1,4 +1,4 @@
-# Native skill in owned local compute
+# Skill demo in owned local compute
 
 Supply a synthetic order file and receive its JSON summary. The Go Workflow owns one local Docker container through `NewSandbox`. A Python child uses the existing `Connector` interface to run the native CLI in that container. The native `order-demo:order-summary` skill loads its instructions and runs its packaged Python helper. The owner checks the actual native result against the result file and an independent calculation before it stops the process and deletes the container.
 

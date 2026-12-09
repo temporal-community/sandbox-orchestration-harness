@@ -1,5 +1,5 @@
-// Package nativeskill demonstrates native execution in locally owned compute.
-package nativeskill
+// Package skilldemo demonstrates native execution in locally owned compute.
+package skilldemo
 
 import (
 	"bytes"

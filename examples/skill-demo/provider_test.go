@@ -1,4 +1,4 @@
-package nativeskill
+package skilldemo
 
 import (
 	"context"

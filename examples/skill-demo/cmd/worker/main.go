@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	example "github.com/temporal-community/sandbox-orchestration-harness/examples/native-skill"
+	example "github.com/temporal-community/sandbox-orchestration-harness/examples/skill-demo"
 	sandbox "github.com/temporal-community/sandbox-orchestration-harness/sdk"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
