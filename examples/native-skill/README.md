@@ -4,6 +4,8 @@ Supply a synthetic order file and receive its JSON summary. The Go Workflow owns
 
 The local scripted model selects real Skill and Bash calls. It returns the helper's observed output. It does not calculate the summary. The second native connection resumes the same session and reads the existing report in the same container.
 
+The [experiment report](EXPERIMENT.md) explains the execution boundary, local skill loading, message path, synthetic CI evidence and limits.
+
 ## Prerequisites
 
 Use Linux x86_64, Docker with its local socket at `/var/run/docker.sock`, Git, Go 1.26.2 or later, Python 3.12, `uv`, and Temporal CLI 1.9.1. Docker must use Linux containers. Dependency setup needs access to public source and package registries. Runtime execution uses an internal Docker network and a local Temporal server. It uses no paid inference or cloud resource.
