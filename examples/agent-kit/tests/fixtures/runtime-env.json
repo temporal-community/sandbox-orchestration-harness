@@ -1,0 +1,4 @@
+{
+  "ANTHROPIC_API_KEY": "offline-synthetic-fixture",
+  "ANTHROPIC_BASE_URL": "http://model:8080"
+}

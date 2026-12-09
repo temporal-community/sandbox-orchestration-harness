@@ -128,6 +128,63 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  agent-kit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      GOWORK: "off"
+      PYTHONDONTWRITEBYTECODE: "1"
+    defaults:
+      run:
+        working-directory: examples/agent-kit
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: sdk/go.mod
+          cache-dependency-path: examples/agent-kit/go.sum
+      - name: Install local tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/agent-kit-tools"
+          "$RUNNER_TEMP/agent-kit-tools/bin/pip" install uv==0.13.0
+          echo "$RUNNER_TEMP/agent-kit-tools/bin" >> "$GITHUB_PATH"
+          curl --fail --location --silent --show-error \
+            https://github.com/temporalio/cli/releases/download/v1.9.1/temporal_cli_1.9.1_linux_amd64.tar.gz \
+            --output "$RUNNER_TEMP/agent-kit-temporal.tar.gz"
+          printf '%s  %s\n' \
+            09a0326a51db84d02735e53542b9ebd8c4758daf47482a9ab0abce15844e60d5 \
+            "$RUNNER_TEMP/agent-kit-temporal.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/agent-kit-temporal.tar.gz" -C "$RUNNER_TEMP/agent-kit-tools/bin" temporal
+      - name: Build pinned native package and Agent Kit
+        run: python3 prepare.py
+      - name: Check owner and typed native boundaries
+        run: |
+          go test -count=1 ./...
+          go vet ./...
+          .venv/bin/pyright --pythonpath .venv/bin/python
+          set +e
+          .venv/bin/pyright --pythonpath .venv/bin/python --outputjson tests/types/invalid.py > "$RUNNER_TEMP/agent-kit-negative-types.json"
+          status=$?
+          set -e
+          test "$status" -eq 1
+          .venv/bin/python -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["summary"]["errorCount"] == 3; assert sorted(d["rule"] for d in r["generalDiagnostics"]) == ["reportArgumentType", "reportAssignmentType", "reportAssignmentType"]' "$RUNNER_TEMP/agent-kit-negative-types.json"
+      - name: Qualify actual native skills, live delivery and failure journeys
+        run: .venv/bin/python tests/qualify.py --output "$RUNNER_TEMP/agent-kit-proof"
+      - name: Retain synthetic proof
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: agent-kit-synthetic-evidence
+          path: |
+            ${{ runner.temp }}/agent-kit-proof
+            ${{ runner.temp }}/agent-kit-negative-types.json
+            examples/agent-kit/.build/runtime.json
+          if-no-files-found: ignore
+          retention-days: 7
+
   skill-demo:
     runs-on: ubuntu-24.04
     timeout-minutes: 35

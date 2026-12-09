@@ -6,6 +6,8 @@ A Go example for running shell commands inside ephemeral, isolated compute envir
 
 The [skill demo](examples/skill-demo/README.md) runs a packaged skill and helper in local Docker compute through a Python Connector. It uses synthetic inputs and a local model fixture.
 
+The [Agent Kit example](examples/agent-kit/README.md) accepts caller supplied skills and files through a typed native Agent Kit operation. It supplies an outside live event consumer with persisted root cursor, consumer reconnect and separate job/consumer state. Its synthetic fixtures use no paid inference. The fixed skill demo retains its own runtime and dependency pins.
+
 The repository is a Go workspace with one library module and several example modules:
 
 | Module | Role |

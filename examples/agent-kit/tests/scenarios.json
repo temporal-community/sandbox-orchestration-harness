@@ -1,0 +1,10 @@
+{
+  "SUM_ORDERS": {
+    "skill": "order-demo:order-summary",
+    "command": "python /job/files/plugin/skills/order-summary/scripts/summarize.py"
+  },
+  "COUNT_LINES": {
+    "skill": "line-demo:line-count",
+    "command": "python /job/files/plugin/skills/line-count/scripts/count.py"
+  }
+}
