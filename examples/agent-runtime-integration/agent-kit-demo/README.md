@@ -8,6 +8,20 @@ The [experiment report](EXPERIMENT.md) records the verified source, hosted evide
 
 Both demos consume the [shared support package](../support/README.md). Keep the parent directory when you use this example. `prepare.py` installs that local Python package and passes its source to Docker BuildKit as a named context. Go resolves the shared module through the local module replacement. Each example retains its existing dependency pins and native SDK interface.
 
+## What this demo does
+
+The supplied commands run a local synthetic job through the real Agent Kit, Claude SDK, native Claude CLI and Docker harness. The model endpoint returns scripted responses. The CLI executes the selected Skill and helper, produces workspace artifacts, and returns their actual results. No model credentials or paid inference are required for these fixtures.
+
+| Capability | What you can run or observe | Implementation or configuration |
+| --- | --- | --- |
+| Caller supplied Skills | Select the plugin, files, prompts, tools, limits and artifact paths. The fixtures run an order summary or a line count. | [Job preparation](job.py), [order configuration](tests/fixtures/orders/job.json), [line configuration](tests/fixtures/lines/job.json) |
+| Native execution | Run the Claude CLI and Skill helper inside one Docker runtime. Python and Go Workers run on the host. | [Agent Kit handler](native_workflow.py), [Connector](connector.py), [Go owner](workflow.go) |
+| Live response and tool events | Read streamed text, Skill/Bash requests, tool results and turn/model events through Agent Kit's attachment API. | [Consumer commands](app.py), [watch instructions](#watch-responses-and-tool-execution), [pinned Agent Kit streaming API](https://github.com/temporal-community/temporal-agent-kit/blob/42b79415fe9823ec387ca013af94a9fa0517e37a/docs/api/README.md) |
+| Consumer reconnect | Stop and restart the consumer with its saved identity and root cursor while the job continues. Receipts can repeat after a crash. | [Event and consumer contract](#event-and-consumer-contract), [live qualification](tests/test_live.py) |
+| Results and checked cleanup | Inspect the owner result for declared artifact hashes, native process stop and compute deletion. A text response alone does not prove success. | [Go owner](workflow.go), [inspection command](app.py), [experiment evidence](EXPERIMENT.md) |
+
+The terminal display below uses standard `tail` and optional `jq`. These are not Agent Kit commands. The demo's existing `app.py attach` command consumes Agent Kit's stream and saves receipts for that display. The [Agent Kit browser console](#agent-kit-browser-console) is an upstream feature; this demo does not connect its job admission and Go owner to that console. The demo also does not provide general replacement-host recovery, cloud allocation or confidential deployment. See [ownership, credentials and limits](#ownership-credentials-and-limits) before using other workloads.
+
 ## Prerequisites and build
 
 Use Linux, local Docker Engine, Go compatible with `../../../sdk/go.mod`, Python 3.12, uv 0.13.0 and Temporal CLI 1.9.1. Docker commands use `unix:///var/run/docker.sock`. Run these commands from `examples/agent-runtime-integration/agent-kit-demo`:
@@ -47,7 +61,7 @@ MODEL=$(docker --host unix:///var/run/docker.sock run -d --read-only --network a
 .venv/bin/python app.py attach --state /tmp/agent-kit-orders/consumer.json --no-progress-seconds 60
 ```
 
-Read `/tmp/agent-kit-orders/consumer.events.jsonl` from the supervising process during execution. Use `--stop-after 8` on attach for a deliberate consumer-only disconnect. Repeat attach with the same state file to resume. `app.py submit --state ...` repeats only the admission request with its stable update ID, if the original submission reply was lost. It does not create a new owner or new native job.
+Use the watch instructions below to read `/tmp/agent-kit-orders/consumer.events.jsonl` during execution. Use `--stop-after 8` on attach for a deliberate consumer-only disconnect. Repeat attach with the same state file to resume. `app.py submit --state ...` repeats only the admission request with its stable update ID, if the original submission reply was lost. It does not create a new owner or new native job.
 
 ```bash
 .venv/bin/python app.py inspect --state /tmp/agent-kit-orders/consumer.json
@@ -56,6 +70,41 @@ docker --host unix:///var/run/docker.sock network rm agent-kit-local
 ```
 
 Run `job.py` with `tests/fixtures/lines/job.json` and a fresh output directory to select the second Skill. Do not reuse a prepared job directory for another job. Preserve its workspace and session until the job and any retained evidence no longer need them.
+
+## Watch responses and tool execution
+
+Agent Kit is already enabled in this example. No extra enable flag is required. `app.py attach` uses `AgentClient.attach` to read the agent stream and save each receipt. It writes events to a file; it does not print them to the terminal.
+
+Follow **Start and attach separately** above. Before the `app.py attach` command, open another terminal and run:
+
+```bash
+tail -n +1 -F /tmp/agent-kit-orders/consumer.events.jsonl
+```
+
+Keep both `attach` and `tail` running. `tail` prints existing receipts and follows new ones. It waits if the file does not exist yet. To show only the stream offset and event payload, use this alternative if `jq` is installed:
+
+```bash
+tail -n +1 -F /tmp/agent-kit-orders/consumer.events.jsonl | jq --unbuffered -c '{offset: .root_resume_offset, event: .event.event}'
+```
+
+Watch for `reply_delta` events with response text, `tool_requested` events with Skill or Bash inputs, and `tool_end` events with tool results. Model and turn events show progress around these operations. The synthetic fixture emits `Synthetic progress. ` and selects real native tools. These are scripted model responses, not live model inference. The native Claude CLI executes the Skill and helper inside Docker and returns their actual results.
+
+Press Ctrl+C in the `tail` terminal to stop the display. This does not stop the consumer or job. If `attach` disconnects or reports no progress, inspect the owner and run `attach` again with the same state file:
+
+```bash
+.venv/bin/python app.py inspect --state /tmp/agent-kit-orders/consumer.json
+.venv/bin/python app.py attach --state /tmp/agent-kit-orders/consumer.json --no-progress-seconds 60
+```
+
+The saved cursor resumes stream consumption. Receipts can repeat after a crash. Do not rerun `start` to reconnect. Quiet output, consumer EOF and a tool result do not prove job completion. Use `app.py inspect` to check `owner_status` and the final `result`, which includes artifact and cleanup checks. Wait for the owner to finish before the model/network cleanup commands above. Stop `tail` separately; it continues to wait after the job ends.
+
+The same watch commands work for the line-count configuration or another caller supplied Skill. Replace the state and receipt paths with that job's paths. Event files contain workload content. Keep them local unless their confidentiality policy permits sharing.
+
+### Agent Kit browser console
+
+The pinned Agent Kit source also includes a browser console and HTTP API. Its documented server command is `temporal-agent-kit serve agents.toml`, with the console at `http://localhost:8000`. The [upstream setup guide](https://github.com/temporal-community/temporal-agent-kit/blob/42b79415fe9823ec387ca013af94a9fa0517e37a/README.md#how-the-pieces-run) describes the server, agent registry and Workers.
+
+This demo supplies a command line consumer, not an `agents.toml` registration or a console integration for its Go owner. The upstream `serve` command alone does not connect that console to this demo's job admission and runtime lifecycle. Use the terminal watch path above for this example. Browser support requires an application integration with the existing Agent Kit API and console. Temporal's separate workflow UI shows Workflow execution details; it does not replace the agent response display.
 
 ## Event and consumer contract
 
