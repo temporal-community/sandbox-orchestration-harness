@@ -1,12 +1,12 @@
-# Portable Agent Kit skills
+# Agent Kit demo for portable native Skills
 
-This experimental application runs a caller supplied local Skill and helper through a typed Agent Kit operation. A Go Workflow owns one Docker runtime. Python Workers stay on the host. The native Claude CLI, Skill files and helpers run inside the runtime. The handler uses `AgentKitClaudeSDKClient` directly. The [fixed skill demo](../skill-demo/README.md) remains a separate example with its original pins and behavior.
+This experimental application runs a caller supplied local Skill and helper through a typed Agent Kit operation. A Go Workflow owns one Docker runtime. Python Workers stay on the host. The native Claude CLI, Skill files and helpers run inside the runtime. The handler uses `AgentKitClaudeSDKClient` directly. The [fixed skill demo](../native-skill-demo/README.md) remains a separate example with its original pins and behavior.
 
 The application accepts a local plugin directory, workspace files, prompts, model, tools, allowed tools, turn/time limits and relative artifact paths. It returns execution metadata and hashes of declared files. It does not require an order-summary output schema. The two synthetic configurations select an order summary and a line count without a production code change. Their model server is a test fixture that selects real native tools and reads their actual output. It performs no inference.
 
 ## Prerequisites and build
 
-Use Linux, local Docker Engine, Go compatible with `../../sdk/go.mod`, Python 3.12, uv 0.13.0 and Temporal CLI 1.9.1. Docker commands use `unix:///var/run/docker.sock`. Run these commands from `examples/agent-kit`:
+Use Linux, local Docker Engine, Go compatible with `../../../sdk/go.mod`, Python 3.12, uv 0.13.0 and Temporal CLI 1.9.1. Docker commands use `unix:///var/run/docker.sock`. Run these commands from `examples/agent-runtime-integration/agent-kit-demo`:
 
 ```bash
 python3 prepare.py

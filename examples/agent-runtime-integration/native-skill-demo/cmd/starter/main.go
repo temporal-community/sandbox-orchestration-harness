@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	example "github.com/temporal-community/sandbox-orchestration-harness/examples/skill-demo"
+	example "github.com/temporal-community/sandbox-orchestration-harness/examples/agent-runtime-integration/native-skill-demo"
 	"go.temporal.io/sdk/client"
 )
 

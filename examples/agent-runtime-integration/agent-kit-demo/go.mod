@@ -1,4 +1,4 @@
-module github.com/temporal-community/sandbox-orchestration-harness/examples/agent-kit
+module github.com/temporal-community/sandbox-orchestration-harness/examples/agent-runtime-integration/agent-kit-demo
 
 go 1.26.2
 
@@ -132,4 +132,4 @@ require (
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
 
-replace github.com/temporal-community/sandbox-orchestration-harness/sdk => ../../sdk
+replace github.com/temporal-community/sandbox-orchestration-harness/sdk => ../../../sdk

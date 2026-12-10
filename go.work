@@ -1,13 +1,13 @@
 go 1.27.0
 
 use (
-	./examples/agent-kit
+	./examples/agent-runtime-integration/agent-kit-demo
 	./examples/auto-suspend
 	./examples/database-fork
 	./examples/detached-sandbox
 	./examples/explicit-suspend-resume
 	./examples/file-management
-	./examples/skill-demo
+	./examples/agent-runtime-integration/native-skill-demo
 	./examples/shared-sandbox
 	./examples/snapshot-fork
 	./sdk

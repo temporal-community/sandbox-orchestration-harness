@@ -1,0 +1,62 @@
+# Agent runtime integration with harness-owned compute
+
+These experimental examples connect native Claude execution to compute owned by the sandbox orchestration harness. They demonstrate resource ownership, native process attachment, package and result identity, checked cleanup, and application-level event delivery. Native Skill execution already exists in upstream tooling. The contribution here is the integration of those mechanisms with the harness's lifecycle and failure contracts.
+
+## Choose an example
+
+| Example | Purpose | Run instructions |
+| --- | --- | --- |
+| Native Skill demo | Run a fixed order-summary Skill and its real helper, resume the native session and independently check the result | [native-skill-demo](native-skill-demo/README.md) |
+| Agent Kit demo | Run caller-selected Skills, files and options through a typed operation; read live events from an outside consumer | [agent-kit-demo](agent-kit-demo/README.md) |
+
+The native Skill demo preserves its fixed workload and dependency pins. The Agent Kit demo has its own compatible pins and two different configuration-selected synthetic Skills. Each example is a separate Go module and Python environment. Follow its own build and run commands; the repository's lifecycle-example `make bins` target does not set these up.
+
+## Execution and ownership
+
+Temporal Workers, Python SDK orchestration, the Connector and the event consumer run on the host. The Claude Code CLI process, Skill files, helpers and writable workspace run inside a Docker container. Model inference normally runs at a model provider; the supplied synthetic model fixtures perform no inference.
+
+```mermaid
+flowchart LR
+    Caller[Outside caller] --> Owner[Go owner Workflow]
+    Owner --> Harness[Harness sandbox controller]
+    Harness -->|allocate, command, delete| Runtime[Docker runtime: native CLI, Skill and helper]
+    Owner --> Python[Outside Python Workflow and Activities]
+    Python --> Connector[Attach-only Claude Connector]
+    Connector <-->|native protocol| Runtime
+    Python -->|Agent Kit hooks and stream| Consumer[Outside event consumer]
+```
+
+The harness is the compute owner. The Connector attaches to the admitted resource and manages native communication; it does not allocate or delete compute. The guest guard tracks the native launch and its processes. The owner requires a native process-stop observation separately from provider deletion. A closed connection or missing container alone does not prove both contracts.
+
+This placement puts the native process's local file access, hooks and subprocesses inside the runtime. The examples qualify trusted local execution. They do not prove hostile-code confinement, confidentiality from the host operator or greater overall security than another architecture. Runtime credentials can be made available to native code; credential proxies, production egress policy and confidential deployment require their own design and proof.
+
+## Existing tooling reused
+
+| Component | Responsibility |
+| --- | --- |
+| [Harness SDK](../../sdk) | Provider interfaces, sandbox controller, lifecycle policy, initialization ownership, command routing and owner cleanup |
+| [Temporal Claude integration](https://docs.temporal.io/develop/python/integrations/claude-agent-sdk) | Native transport, connection Worker routing, plugin/hooks APIs and supported client behavior |
+| [Temporal Agent Kit](https://github.com/temporal-community/temporal-agent-kit) | Typed agent operations, native connection event publication, root streams and client submission/attachment |
+| [Temporal custom transport sample](https://github.com/temporalio/samples-python/tree/c687cd265289b17f78f7cfe65926b2785a9a3064/claude_agent_sdk_plugin/plugin_with_custom_transport) | Prior art for Skill/MCP execution in Docker Sandboxes, subprocess delegation and session/workspace hooks |
+| [Docker Sandboxes and kits](https://docs.docker.com/ai/sandboxes/customize) | Existing environment, tool and Skill packaging capabilities to compare before introducing another general package system |
+
+The custom transport sample uses Docker Sandboxes (`sbx`). These examples use a local Docker Engine provider implementing the harness contract. The Agent Kit demo delegates native protocol work to the integration's public `SubprocessConnector`. The fixed demo keeps its older pinned process interface. Neither implements a replacement agent framework. The shared SDK is unchanged by this example contribution.
+
+## Integration contracts exercised
+
+- One harness owner allocates and deletes compute. The Connector attaches to that owner's selected resource.
+- Resource, configuration, package, job and native-launch identity are checked at their applicable boundaries. The Agent Kit job also admits caller configuration and files through an immutable manifest.
+- The owner validates results and artifacts. The fixed demo independently checks its known summary; the Agent Kit demo validates declared regular files, paths, digests and collection bounds without a fixed workload schema.
+- Native process stop and compute deletion have separate observations. Native failure, cancellation, invalid artifacts or unproved cleanup cannot become a successful owner result.
+- The Agent Kit demo publishes supported native text/model/tool events through connection hooks. An outside supervising caller reads receipts while the job is running. Consumer-only reconnect retains its root cursor and identity without another native launch.
+- Consumer failure, job failure and terminal outcome remain distinct. Idle attachment and clean EOF do not establish job success. A bounded no-progress check directs the caller to inspect and reattach.
+
+The lifecycle infrastructure remains local to each example. This layout groups the working integration and its proof; it does not establish a stable shared runtime API or untested compatibility with another coding agent.
+
+## Evidence and limits
+
+Both demos execute actual local SKILL.md instructions and helpers. Scripted model behavior is a synthetic fixture. The native Skill demo exercises two input files and nine live failure/lifecycle cases. The Agent Kit qualifier executes twenty tests covering two Skills, actual payload conversion/storage and Go/Python binding, live supervisor receipts, reconnect, consumer failure/no progress, interrupted native/Worker execution and admission/artifact/cleanup failures. Child READMEs own exact commands and expected results. Hosted CI runs ordinary entrypoints and retains runtime metadata, reports and logs.
+
+Supported interrupted-turn repetition retains local session/workspace files and uses repeat-safe fixture effects. Tools, hooks and approvals can repeat. This is not general replacement-host recovery or exactly-once external execution. Root-stream replay can repeat receipts or omit nested detail; native subagent coverage is incomplete. Local payload storage is single-host storage. See the [Agent Kit event contract](agent-kit-demo/README.md#event-and-consumer-contract) and [fixed experiment report](native-skill-demo/EXPERIMENT.md) for their separate limits.
+
+The examples use synthetic local inputs, no paid model calls and no cloud allocation. Output remains local; chat or public forwarding requires an explicit application adapter. Public evidence contains synthetic content only. This experimental contribution remains draft and unmerged; it does not authorize production deployment or merging into release branches.

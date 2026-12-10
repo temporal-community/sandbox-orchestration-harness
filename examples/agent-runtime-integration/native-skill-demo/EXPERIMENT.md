@@ -9,7 +9,7 @@ The runtime source reviewed here is commit [`bdf82ee844c6e6d9f8a772a7cd69c7e77d8
 - [Pull request checks](https://github.com/temporal-community/sandbox-orchestration-harness/actions/runs/48137801182): SDK tests and native skill checks pass.
 - [Push checks](https://github.com/temporal-community/sandbox-orchestration-harness/actions/runs/48137780474): SDK tests and native skill checks pass.
 
-These links qualify the named runtime revision. They do not qualify future code changes. The commands and assertions are in the [workflow definition](../../.github/workflows/tests.yml); the [README](README.md) supplies ordinary execution instructions.
+These links qualify the named runtime revision. They do not qualify future code changes. The commands and assertions are in the [workflow definition](../../../.github/workflows/tests.yml); the [README](README.md) supplies ordinary execution instructions.
 
 ## Execution boundary
 

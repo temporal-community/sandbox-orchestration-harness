@@ -136,7 +136,7 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     defaults:
       run:
-        working-directory: examples/agent-kit
+        working-directory: examples/agent-runtime-integration/agent-kit-demo
         shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -145,7 +145,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: sdk/go.mod
-          cache-dependency-path: examples/agent-kit/go.sum
+          cache-dependency-path: examples/agent-runtime-integration/agent-kit-demo/go.sum
       - name: Install local tools
         run: |
           python3 -m venv "$RUNNER_TEMP/agent-kit-tools"
@@ -181,7 +181,7 @@ jobs:
           path: |
             ${{ runner.temp }}/agent-kit-proof
             ${{ runner.temp }}/agent-kit-negative-types.json
-            examples/agent-kit/.build/runtime.json
+            examples/agent-runtime-integration/agent-kit-demo/.build/runtime.json
           if-no-files-found: ignore
           retention-days: 7
 
@@ -194,7 +194,7 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     defaults:
       run:
-        working-directory: examples/skill-demo
+        working-directory: examples/agent-runtime-integration/native-skill-demo
         shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -203,7 +203,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: sdk/go.mod
-          cache-dependency-path: examples/skill-demo/go.sum
+          cache-dependency-path: examples/agent-runtime-integration/native-skill-demo/go.sum
       - name: Install local tools
         run: |
           python3 -m venv "$RUNNER_TEMP/native-tools"
@@ -288,6 +288,6 @@ jobs:
           path: |
             ${{ runner.temp }}/native-*.log
             ${{ runner.temp }}/native-*.json
-            examples/skill-demo/.build/runtime.json
+            examples/agent-runtime-integration/native-skill-demo/.build/runtime.json
           if-no-files-found: ignore
           retention-days: 7

@@ -1,4 +1,4 @@
-# Skill demo in owned local compute
+# Native Skill demo in owned local compute
 
 Supply a synthetic order file and receive its JSON summary. The Go Workflow owns one local Docker container through `NewSandbox`. A Python child uses the existing `Connector` interface to run the native CLI in that container. The native `order-demo:order-summary` skill loads its instructions and runs its packaged Python helper. The owner checks the actual native result against the result file and an independent calculation before it stops the process and deletes the container.
 
@@ -10,7 +10,7 @@ The [experiment report](EXPERIMENT.md) explains the execution boundary, local sk
 
 Use Linux x86_64, Docker with its local socket at `/var/run/docker.sock`, Git, Go 1.26.2 or later, Python 3.12, `uv`, and Temporal CLI 1.9.1. Docker must use Linux containers. Dependency setup needs access to public source and package registries. Runtime execution uses an internal Docker network and a local Temporal server. It uses no paid inference or cloud resource.
 
-Run the following commands from this directory. Keep `GOWORK=off` to use this example's Go module and the checked-out SDK at `../../sdk`.
+Run the following commands from this directory. Keep `GOWORK=off` to use this example's Go module and the checked-out SDK at `../../../sdk`.
 
 ```sh
 export GOWORK=off

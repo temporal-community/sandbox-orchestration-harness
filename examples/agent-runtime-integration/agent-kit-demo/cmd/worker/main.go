@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	example "github.com/temporal-community/sandbox-orchestration-harness/examples/skill-demo"
+	example "github.com/temporal-community/sandbox-orchestration-harness/examples/agent-runtime-integration/agent-kit-demo"
 	sandbox "github.com/temporal-community/sandbox-orchestration-harness/sdk"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
@@ -25,7 +25,9 @@ func main() {
 	}
 	defer c.Close()
 	w := worker.New(c, example.TaskQueue, worker.Options{})
-	w.RegisterWorkflow(example.NativeSkillDemo)
+	w.RegisterWorkflow(example.RunSkill)
+	w.RegisterActivity(example.CollectArtifacts)
+	w.RegisterActivity(example.ValidatePrepared)
 	sandbox.Register(w, c)
 	if err = w.Run(worker.InterruptCh()); err != nil {
 		log.Fatal(err)
