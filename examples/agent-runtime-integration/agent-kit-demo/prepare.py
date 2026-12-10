@@ -40,7 +40,8 @@ def main() -> None:
     run("uv", "pip", "install", "--python", python, "--require-hashes", "-r", str(ROOT / "requirements-host.txt"))
     run("uv", "pip", "install", "--python", python, "--no-deps", "--reinstall", str(wheel))
     run("uv", "pip", "check", "--python", python)
-    run("docker", "--host", "unix:///var/run/docker.sock", "build", "-t", "agent-kit-skills:local", str(ROOT))
+    run("uv", "pip", "install", "--python", python, "--no-deps", "--reinstall", str(ROOT.parent / "support"))
+    run("docker", "--host", "unix:///var/run/docker.sock", "build", "--build-context", "runtime_support=" + str(ROOT.parent / "support"), "-t", "agent-kit-skills:local", str(ROOT))
     image = output("docker", "--host", "unix:///var/run/docker.sock", "image", "inspect", "agent-kit-skills:local", "--format", "{{.Id}}")
     package = output("docker", "--host", "unix:///var/run/docker.sock", "run", "--rm", "--network", "none", "--entrypoint", "sha256sum", image, "/opt/native-demo/package.json").split()[0]
     installed = json.loads(output(python, "-c", "import importlib.metadata as m,json; print(json.dumps({n:m.version(n) for n in ['temporal-agent-kit','temporalio-claude-agent-sdk','claude-agent-sdk','temporalio','mcp','pydantic']}))"))

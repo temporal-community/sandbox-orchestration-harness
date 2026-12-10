@@ -6,6 +6,8 @@ The local scripted model selects real Skill and Bash calls. It returns the helpe
 
 The [experiment report](EXPERIMENT.md) explains the execution boundary, local skill loading, message path, synthetic CI evidence and limits.
 
+Both demos consume the [shared support package](../support/README.md). Keep the parent directory when you use this example. `prepare.py` installs that local Python package and passes its source to Docker BuildKit as a named context. Go resolves the shared module through the local module replacement. Each example retains its existing dependency pins and native SDK interface.
+
 ## Prerequisites
 
 Use Linux x86_64, Docker with its local socket at `/var/run/docker.sock`, Git, Go 1.26.2 or later, Python 3.12, `uv`, and Temporal CLI 1.9.1. Docker must use Linux containers. Dependency setup needs access to public source and package registries. Runtime execution uses an internal Docker network and a local Temporal server. It uses no paid inference or cloud resource.

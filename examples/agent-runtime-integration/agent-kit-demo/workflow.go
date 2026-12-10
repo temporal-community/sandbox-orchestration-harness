@@ -8,14 +8,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
-	"strings"
 	"time"
 
+	nativesupport "github.com/temporal-community/sandbox-orchestration-harness/examples/native-runtime-support"
 	sandbox "github.com/temporal-community/sandbox-orchestration-harness/sdk"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/temporal"
@@ -43,12 +41,8 @@ type WorkflowInput struct {
 	Request JobRequest        `json:"request"`
 }
 
-// Artifact identifies a returned regular file without placing its contents in history.
-type Artifact struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
-	Bytes  int64  `json:"bytes"`
-}
+// Artifact identifies one bounded declared output.
+type Artifact = nativesupport.Artifact
 
 // Report binds native completion and actual files to the admitted job and inputs.
 type Report struct {
@@ -60,22 +54,7 @@ type Report struct {
 	Artifacts        []Artifact `json:"artifacts"`
 }
 
-type runtimeBinding struct {
-	ContainerID         string `json:"container_id"`
-	JobID               string `json:"job_id"`
-	Queue               string `json:"queue"`
-	ConfigurationDigest string `json:"configuration_digest"`
-	ImageID             string `json:"image_id"`
-	PackageSHA256       string `json:"package_sha256"`
-	JobPackageSHA256    string `json:"job_package_sha256"`
-	InputSHA256         string `json:"input_sha256"`
-}
-
-type guardObservation struct {
-	runtimeBinding
-	LaunchID  string `json:"launch_id"`
-	Processes []int  `json:"processes"`
-}
+type runtimeBinding = nativesupport.JobBinding
 
 // ArtifactInput selects only declared files in the prepared job workspace.
 type ArtifactInput struct {
@@ -117,87 +96,9 @@ func ValidatePrepared(ctx context.Context, input WorkflowInput) error {
 	return nil
 }
 
-// CollectArtifacts validates bounded regular outputs after native process stop.
+// CollectArtifacts validates bounded declared outputs through shared support.
 func CollectArtifacts(ctx context.Context, input ArtifactInput) ([]Artifact, error) {
-	root := filepath.Join(input.JobRoot, "workspace", "project")
-	for _, directory := range []string{input.JobRoot, filepath.Join(input.JobRoot, "workspace"), root} {
-		info, err := os.Lstat(directory)
-		if err != nil || !info.IsDir() {
-			return nil, fmt.Errorf("artifact root must contain only real directories")
-		}
-	}
-	result := []Artifact{}
-	seen := map[string]bool{}
-	var total int64
-	for _, name := range input.Paths {
-		if name == "" || name == "." || filepath.IsAbs(name) || filepath.Clean(name) != name || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
-			return nil, fmt.Errorf("artifact path must stay within the job workspace")
-		}
-		parent := root
-		for _, part := range strings.Split(name, string(filepath.Separator)) {
-			parent = filepath.Join(parent, part)
-			info, err := os.Lstat(parent)
-			if err != nil || info.Mode()&os.ModeSymlink != 0 {
-				return nil, fmt.Errorf("missing or symbolic artifact path")
-			}
-		}
-		err := filepath.WalkDir(filepath.Join(root, name), func(path string, item fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			info, err := item.Info()
-			if err != nil {
-				return err
-			}
-			if info.IsDir() {
-				return nil
-			}
-			if !info.Mode().IsRegular() {
-				return fmt.Errorf("artifact is not a regular file")
-			}
-			relative, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
-			if seen[relative] {
-				return fmt.Errorf("overlapping artifact selections")
-			}
-			seen[relative] = true
-			if len(result) >= 5000 || info.Size() > 16*1024*1024-total {
-				return fmt.Errorf("artifact count or bytes exceed the collection limit")
-			}
-			file, err := os.Open(path)
-			if err != nil {
-				return err
-			}
-			hash := sha256.New()
-			size, readErr := io.Copy(hash, io.LimitReader(file, 16*1024*1024-total+1))
-			closeErr := file.Close()
-			if readErr != nil {
-				return readErr
-			}
-			if closeErr != nil {
-				return closeErr
-			}
-			if size != info.Size() || total+size > 16*1024*1024 {
-				return fmt.Errorf("artifact changed or exceeded its limit")
-			}
-			total += size
-			result = append(result, Artifact{filepath.ToSlash(relative), hex.EncodeToString(hash.Sum(nil)), size})
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(result) == 0 {
-		return nil, fmt.Errorf("no declared artifact files were produced")
-	}
-	sort.Slice(result, func(i, j int) bool { return result[i].Path < result[j].Path })
-	return result, nil
+	return nativesupport.CollectArtifacts(ctx, filepath.Join(input.JobRoot, "workspace", "project"), input.Paths)
 }
 
 // observe bounds Workflow observation without claiming to override harness timeouts.
@@ -236,17 +137,11 @@ func command(ctx workflow.Context, owned sandbox.OwnedSandbox, text string) (str
 
 // stopNative requires a matching stopped observation independently of deletion.
 func stopNative(ctx workflow.Context, owned sandbox.OwnedSandbox, binding runtimeBinding) error {
-	beforeText, beforeErr := command(ctx, owned, ControlCommand(map[string]any{"op": "status"}))
-	var before, after guardObservation
-	if beforeErr == nil {
-		beforeErr = json.Unmarshal([]byte(beforeText), &before)
-	}
-	afterText, stopErr := command(ctx, owned, ControlCommand(map[string]any{"op": "stop-and-observe"}))
-	if stopErr == nil {
-		stopErr = json.Unmarshal([]byte(afterText), &after)
-	}
-	if beforeErr != nil || stopErr != nil || before.runtimeBinding != binding || after.runtimeBinding != binding || before.LaunchID != after.LaunchID || after.Processes == nil || len(after.Processes) != 0 {
-		return fmt.Errorf("process stop acknowledgement failed: before=%v stop=%v", beforeErr, stopErr)
+	beforeText, beforeErr := command(ctx, owned, ControlCommand(nativesupport.ControlRequest{Operation: nativesupport.Status}))
+	afterText, stopErr := command(ctx, owned, ControlCommand(nativesupport.ControlRequest{Operation: nativesupport.StopAndObserve}))
+	_, proofErr := nativesupport.VerifyStop(binding, beforeText, afterText)
+	if beforeErr != nil || stopErr != nil || proofErr != nil {
+		return fmt.Errorf("process stop acknowledgement failed: before=%v stop=%v proof=%v", beforeErr, stopErr, proofErr)
 	}
 	return nil
 }

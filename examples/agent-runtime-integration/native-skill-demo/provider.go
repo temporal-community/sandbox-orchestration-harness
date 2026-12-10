@@ -2,26 +2,19 @@
 package skilldemo
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strings"
 	"time"
 
+	nativesupport "github.com/temporal-community/sandbox-orchestration-harness/examples/native-runtime-support"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 	"go.temporal.io/sdk/temporal"
 )
 
 const providerType compute.ProviderType = "native-demo-local-docker"
-const dockerSocket = "unix:///var/run/docker.sock"
-const guestPython = "/opt/native-demo/venv/bin/python"
 
 var hexID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var jobID = regexp.MustCompile(`^[a-f0-9-]{36}$`)
@@ -67,80 +60,14 @@ func newLocalProvider(config map[string]string) (compute.Provider, error) {
 	return &localProvider{config: copy}, nil
 }
 
-// limitedOutput retains useful diagnostics without accepting unlimited command output.
-type limitedOutput struct{ bytes.Buffer }
+var docker = nativesupport.Docker
+var dockerOK = nativesupport.DockerOK
+var inspect = nativesupport.Inspect
 
-func (b *limitedOutput) Write(data []byte) (int, error) {
-	if b.Len()+len(data) > 1024*1024 {
-		return 0, fmt.Errorf("local command output exceeds 1 MiB")
-	}
-	return b.Buffer.Write(data)
-}
-
-// docker runs only against the selected local Unix socket with a finite deadline.
-func docker(ctx context.Context, limit time.Duration, args ...string) (string, string, int, error) {
-	bounded, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	cmd := exec.CommandContext(bounded, "docker", append([]string{"--host", dockerSocket}, args...)...)
-	cmd.WaitDelay = time.Second
-	var stdout, stderr limitedOutput
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	code := 0
-	if err != nil {
-		var exited *exec.ExitError
-		if errors.As(err, &exited) && bounded.Err() == nil {
-			code = exited.ExitCode()
-		} else {
-			return stdout.String(), stderr.String(), -1, fmt.Errorf("local docker command: %w", err)
-		}
-	}
-	return stdout.String(), stderr.String(), code, nil
-}
-
-func dockerOK(ctx context.Context, limit time.Duration, args ...string) (string, error) {
-	stdout, stderr, code, err := docker(ctx, limit, args...)
-	if err != nil {
-		return "", err
-	}
-	if code != 0 {
-		return "", fmt.Errorf("docker %s exited %d: %s", args[0], code, strings.TrimSpace(stderr))
-	}
-	return strings.TrimSpace(stdout), nil
-}
+type containerState = nativesupport.ContainerState
 
 func (p *localProvider) digest(queue string) string {
-	data, _ := json.Marshal(struct {
-		Queue  string
-		Config map[string]string
-	}{queue, p.config})
-	hash := sha256.Sum256(data)
-	return hex.EncodeToString(hash[:])
-}
-
-type containerState struct {
-	ID         string
-	Image      string
-	State      struct{ Running bool }
-	Config     struct{ Labels map[string]string }
-	HostConfig struct {
-		NetworkMode    string
-		ReadonlyRootfs bool
-		Privileged     bool
-		Binds          []string
-	}
-}
-
-func inspect(ctx context.Context, id string) (containerState, error) {
-	text, err := dockerOK(ctx, 10*time.Second, "inspect", id)
-	if err != nil {
-		return containerState{}, err
-	}
-	var states []containerState
-	if err := json.Unmarshal([]byte(text), &states); err != nil || len(states) != 1 {
-		return containerState{}, fmt.Errorf("invalid Docker inspection result")
-	}
-	return states[0], nil
+	return nativesupport.ConfigurationDigest(queue, p.config)
 }
 
 func (p *localProvider) validate(status *compute.ProviderStatus) error {
@@ -171,9 +98,8 @@ func (p *localProvider) bound(ctx context.Context, status *compute.ProviderStatu
 }
 
 // ControlCommand encodes one fixed guest control request without shell data interpolation.
-func ControlCommand(request any) string {
-	data, _ := json.Marshal(request)
-	return guestPython + " /opt/native-demo/bin/control.py " + base64.StdEncoding.EncodeToString(data)
+func ControlCommand(request nativesupport.ControlRequest) string {
+	return nativesupport.ControlCommand(request)
 }
 
 // Start creates or adopts one exactly bound local container and prepares its identity.
@@ -227,9 +153,10 @@ func (p *localProvider) Start(ctx context.Context, queue string) (_ *compute.Pro
 			return nil, localFailure(err)
 		}
 	}
-	binding := map[string]string{"container_id": id, "job_id": p.config["job"], "queue": queue,
-		"configuration_digest": status.ConfigurationDigest, "image_id": p.config["image"], "package_sha256": p.config["package"]}
-	command := ControlCommand(map[string]any{"op": "identity", "binding": binding})
+	baseBinding := nativesupport.Binding{ContainerID: id, JobID: p.config["job"], Queue: queue,
+		ConfigurationDigest: status.ConfigurationDigest, ImageID: p.config["image"], PackageSHA256: p.config["package"]}
+	binding := baseBinding
+	command := ControlCommand(nativesupport.ControlRequest{Operation: nativesupport.Identity, Binding: binding})
 	for {
 		_, _, code, err := docker(ctx, 5*time.Second, "exec", id, "/bin/sh", "-c", command)
 		if err == nil && code == 0 {
@@ -248,25 +175,10 @@ func (p *localProvider) Stop(ctx context.Context, status *compute.ProviderStatus
 	if err := p.validate(status); err != nil {
 		return localFailure(err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	present, err := dockerOK(ctx, 10*time.Second, "container", "ls", "-a", "--no-trunc", "--filter", "id="+status.InstanceID, "--format", "{{.ID}}")
-	if err != nil {
-		return localFailure(err)
-	}
-	if present == "" {
-		return nil
-	}
-	if _, err := p.bound(ctx, status); err != nil {
-		return localFailure(err)
-	}
-	if _, err := dockerOK(ctx, 15*time.Second, "rm", "-f", status.InstanceID); err != nil {
-		return localFailure(err)
-	}
-	present, err = dockerOK(ctx, 5*time.Second, "container", "ls", "-a", "--no-trunc", "--filter", "id="+status.InstanceID, "--format", "{{.ID}}")
-	if err == nil && present != "" {
-		err = fmt.Errorf("local resource remains after deletion")
-	}
+	_, err := nativesupport.Delete(ctx, status.InstanceID, func(check context.Context) error {
+		_, err := p.bound(check, status)
+		return err
+	})
 	return localFailure(err)
 }
 

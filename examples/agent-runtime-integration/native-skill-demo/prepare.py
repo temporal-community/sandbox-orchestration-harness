@@ -42,7 +42,8 @@ def main() -> None:
     python = str(environment / "bin/python")
     run("uv", "pip", "install", "--python", python, "--require-hashes", "-r", str(ROOT / "requirements-host.txt"))
     run("uv", "pip", "install", "--python", python, "--no-deps", str(wheel))
-    run(*DOCKER, "build", "-t", "native-skill-demo:local", str(ROOT))
+    run("uv", "pip", "install", "--python", python, "--no-deps", "--reinstall", str(ROOT.parent / "support"))
+    run(*DOCKER, "build", "--build-context", "runtime_support=" + str(ROOT.parent / "support"), "-t", "native-skill-demo:local", str(ROOT))
     image = output(*DOCKER, "image", "inspect", "native-skill-demo:local", "--format", "{{.Id}}")
     package = output(*DOCKER, "run", "--rm", "--network", "none", "--entrypoint", "sha256sum", image, "/opt/native-demo/package.json").split()[0]
     identity = {"integration_commit": INTEGRATION, "integration_wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),

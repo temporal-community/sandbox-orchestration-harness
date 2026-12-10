@@ -25,6 +25,7 @@ class AdmissionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "required package files are absent"):
                     admission.inventory()
                 shutil.copytree(ROOT / "guest", root / "bin")
+                shutil.copytree(ROOT.parent / "support/native_runtime_support", root / "bin/native_runtime_support", ignore=shutil.ignore_patterns("__pycache__"))
                 shutil.copytree(ROOT / "plugin", root / "plugin", ignore=shutil.ignore_patterns("__pycache__"))
                 self.assertTrue(admission.REQUIRED <= admission.inventory()["files"].keys())
                 for name in sorted(admission.REQUIRED):

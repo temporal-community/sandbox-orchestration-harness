@@ -36,29 +36,25 @@ class BindingTests(unittest.TestCase):
 class ProcessTests(unittest.IsolatedAsyncioTestCase):
     """Verify adapter serialization without replacing actual Docker qualification."""
 
-    async def test_overlapping_close_and_write_and_repeated_close(self) -> None:
-        """Finish the in-flight write before close and refuse a later write."""
-        events = []
+    async def test_repeated_close_is_serialized_without_copied_input_state(self) -> None:
+        """Keep remote close exclusive while delegating input operations to the SDK."""
         delegate = AsyncMock()
-
-        async def write(data):
-            events.append("write-start")
-            await asyncio.sleep(0)
-            events.append("write-end")
+        active = 0
 
         async def close():
-            events.append("close")
+            nonlocal active
+            active += 1
+            self.assertEqual(active, 1)
+            await asyncio.sleep(0)
+            active -= 1
 
-        delegate.write.side_effect, delegate.close.side_effect = write, close
+        delegate.close.side_effect = close
         process = HarnessClaudeProcess(delegate, BINDING, "launch")
         with patch("connector.control", AsyncMock(return_value={"launch_id": "launch", "processes": []})) as observe:
-            await asyncio.gather(process.write("data"), process.close(), process.end_input())
-            await process.close()
-            with self.assertRaisesRegex(CLIConnectionError, "input is closed"):
-                await process.write("late")
-            observe.assert_awaited_with(BINDING, "stop-and-observe", expected_launch_id="launch")
-        self.assertEqual(events[:3], ["write-start", "write-end", "close"])
-        delegate.end_input.assert_not_called()
+            await asyncio.gather(process.close(), process.close(), process.write("data"), process.end_input())
+            self.assertEqual(observe.await_count, 2)
+        delegate.write.assert_awaited_once_with("data")
+        delegate.end_input.assert_awaited_once()
 
     async def test_failed_guard_acknowledgement_is_not_close_success(self) -> None:
         """A disconnected communication handle does not establish remote exit."""

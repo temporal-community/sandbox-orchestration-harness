@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"time"
 
+	nativesupport "github.com/temporal-community/sandbox-orchestration-harness/examples/native-runtime-support"
 	sandbox "github.com/temporal-community/sandbox-orchestration-harness/sdk"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/workflow"
@@ -32,20 +33,7 @@ type Report struct {
 	TotalsByCategory map[string]int64 `json:"totals_by_category"`
 }
 
-type runtimeBinding struct {
-	ContainerID         string `json:"container_id"`
-	JobID               string `json:"job_id"`
-	Queue               string `json:"queue"`
-	ConfigurationDigest string `json:"configuration_digest"`
-	ImageID             string `json:"image_id"`
-	PackageSHA256       string `json:"package_sha256"`
-}
-
-type guardObservation struct {
-	runtimeBinding
-	LaunchID  string `json:"launch_id"`
-	Processes []int  `json:"processes"`
-}
+type runtimeBinding = nativesupport.Binding
 
 // expectedReport independently computes the small synthetic input's expected result.
 func expectedReport(raw, job string) (Report, error) {
@@ -121,17 +109,11 @@ func NativeSkillDemo(ctx workflow.Context, input WorkflowInput) (report Report, 
 	defer func() {
 		cleanup, cancel := workflow.NewDisconnectedContext(ctx)
 		defer cancel()
-		beforeText, beforeErr := command(cleanup, owned, ControlCommand(map[string]any{"op": "status"}))
-		var before, after guardObservation
-		if beforeErr == nil {
-			beforeErr = json.Unmarshal([]byte(beforeText), &before)
-		}
-		afterText, stopErr := command(cleanup, owned, ControlCommand(map[string]any{"op": "stop-and-observe"}))
-		if stopErr == nil {
-			stopErr = json.Unmarshal([]byte(afterText), &after)
-		}
-		if beforeErr != nil || stopErr != nil || before.runtimeBinding != binding || after.runtimeBinding != binding || before.LaunchID != after.LaunchID || after.Processes == nil || len(after.Processes) != 0 {
-			resultErr = fmt.Errorf("process stop acknowledgement failed: before=%v stop=%v binding=%+v", beforeErr, stopErr, binding)
+		beforeText, beforeErr := command(cleanup, owned, ControlCommand(nativesupport.ControlRequest{Operation: nativesupport.Status}))
+		afterText, stopErr := command(cleanup, owned, ControlCommand(nativesupport.ControlRequest{Operation: nativesupport.StopAndObserve}))
+		_, proofErr := nativesupport.VerifyStop(binding, beforeText, afterText)
+		if beforeErr != nil || stopErr != nil || proofErr != nil {
+			resultErr = fmt.Errorf("process stop acknowledgement failed: before=%v stop=%v proof=%v", beforeErr, stopErr, proofErr)
 		}
 		_, deleteErr := observe(cleanup, 90*time.Second, func(run workflow.Context) (string, error) { return "", owned.Stop(run) })
 		if deleteErr != nil {
@@ -174,6 +156,9 @@ func NativeSkillDemo(ctx workflow.Context, input WorkflowInput) (report Report, 
 	cancelChild()
 	file, err := command(ctx, owned, "cat /workspace/result.json")
 	if err != nil {
+		return report, err
+	}
+	if _, err := nativesupport.InlineArtifact("result.json", file, 1024*1024); err != nil {
 		return report, err
 	}
 	var collected Report

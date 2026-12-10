@@ -6,6 +6,8 @@ The application accepts a local plugin directory, workspace files, prompts, mode
 
 The [experiment report](EXPERIMENT.md) records the verified source, hosted evidence, local Skill execution, live consumer observations, failure checks and limits.
 
+Both demos consume the [shared support package](../support/README.md). Keep the parent directory when you use this example. `prepare.py` installs that local Python package and passes its source to Docker BuildKit as a named context. Go resolves the shared module through the local module replacement. Each example retains its existing dependency pins and native SDK interface.
+
 ## Prerequisites and build
 
 Use Linux, local Docker Engine, Go compatible with `../../../sdk/go.mod`, Python 3.12, uv 0.13.0 and Temporal CLI 1.9.1. Docker commands use `unix:///var/run/docker.sock`. Run these commands from `examples/agent-runtime-integration/agent-kit-demo`:

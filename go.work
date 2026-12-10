@@ -1,6 +1,7 @@
 go 1.27.0
 
 use (
+	./examples/agent-runtime-integration/support
 	./examples/agent-runtime-integration/agent-kit-demo
 	./examples/auto-suspend
 	./examples/database-fork

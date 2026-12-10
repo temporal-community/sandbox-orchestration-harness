@@ -133,3 +133,7 @@ require (
 )
 
 replace github.com/temporal-community/sandbox-orchestration-harness/sdk => ../../../sdk
+
+require github.com/temporal-community/sandbox-orchestration-harness/examples/native-runtime-support v0.0.0
+
+replace github.com/temporal-community/sandbox-orchestration-harness/examples/native-runtime-support => ../support

@@ -4,6 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1
 RUN python -m venv /opt/native-demo/venv
 COPY requirements-native.txt /opt/native-demo/requirements-native.txt
 RUN /opt/native-demo/venv/bin/pip install --no-cache-dir --require-hashes -r /opt/native-demo/requirements-native.txt
+COPY --from=runtime_support native_runtime_support/ /opt/native-demo/bin/native_runtime_support/
 COPY guest/ /opt/native-demo/bin/
 COPY plugin/ /opt/native-demo/plugin/
 COPY model.py /opt/native-demo/model.py

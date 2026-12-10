@@ -218,6 +218,23 @@ jobs:
           tar -xzf "$RUNNER_TEMP/native-temporal.tar.gz" -C "$RUNNER_TEMP/native-tools/bin" temporal
       - name: Build pinned native package
         run: python3 prepare.py
+      - name: Check shared support conformance
+        working-directory: examples/agent-runtime-integration/support
+        run: |
+          go test -count=1 ./...
+          go vet ./...
+          ../native-skill-demo/.venv/bin/python -m unittest discover -s tests -v
+          ../native-skill-demo/.venv/bin/pyright --pythonpath ../native-skill-demo/.venv/bin/python native_runtime_support/contracts.py native_runtime_support/docker.py tests/types/valid.py
+          set +e
+          ../native-skill-demo/.venv/bin/pyright --pythonpath ../native-skill-demo/.venv/bin/python --outputjson tests/types/invalid.py > "$RUNNER_TEMP/shared-negative-types.json"
+          python_status=$?
+          go test -tags contractnegative ./testdata/negative > "$RUNNER_TEMP/shared-negative-go.log" 2>&1
+          go_status=$?
+          set -e
+          test "$python_status" -eq 1
+          test "$go_status" -eq 1
+          ../native-skill-demo/.venv/bin/python -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["summary"]["errorCount"] == 4; assert sorted(d["rule"] for d in r["generalDiagnostics"]) == ["reportArgumentType", "reportArgumentType", "reportAssignmentType", "reportAssignmentType"]' "$RUNNER_TEMP/shared-negative-types.json"
+          ../native-skill-demo/.venv/bin/python -c 'import pathlib,sys; r=pathlib.Path(sys.argv[1]).read_text(); assert all(s in r for s in ["support.Binding{}", "support.ProcessStop", "42", "untyped string constant"])' "$RUNNER_TEMP/shared-negative-go.log"
       - name: Check provider, package and type boundaries
         run: |
           export NATIVE_DEMO_IMAGE=$(.venv/bin/python -c 'import json; print(json.load(open(".build/runtime.json"))["image"])')

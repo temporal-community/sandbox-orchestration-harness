@@ -253,13 +253,16 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         for name in ("Dockerfile", "requirements-native.txt", "job.py"):
             shutil.copyfile(ROOT / name, context / name)
         shutil.copytree(ROOT / "guest", context / "guest")
-        guard = context / "guest/guard.py"
+        support = context / "runtime-support"
+        shutil.copytree(ROOT.parent / "support/native_runtime_support", support / "native_runtime_support",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        guard = support / "native_runtime_support/guard.py"
         original = guard.read_text()
         changed = original.replace('result = owner.stop(request.get("expected_launch_id"))', 'raise RuntimeError("synthetic stop refusal")')
         self.assertNotEqual(original, changed)
         guard.write_text(changed)
         tag = "agent-kit-stop-refusal:" + uuid.uuid4().hex[:12]
-        process = await asyncio.create_subprocess_exec("docker", "--host", "unix:///var/run/docker.sock", "build", "-q", "-t", tag, str(context),
+        process = await asyncio.create_subprocess_exec("docker", "--host", "unix:///var/run/docker.sock", "build", "--build-context", "runtime_support=" + str(support), "-q", "-t", tag, str(context),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         stdout, stderr = await asyncio.wait_for(process.communicate(), 120)
         self.assertEqual(process.returncode, 0, stderr.decode())

@@ -52,12 +52,15 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         for name in ("slow-helper", "failed-helper", "failed-stop", "stale-result", "wrong-plugin", "fabricated-model"):
             target = Path(cls.temporary.name) / name
             shutil.copytree(ROOT, target, ignore=shutil.ignore_patterns(".venv", ".build", "__pycache__"))
+            support = target / "runtime-support"
+            shutil.copytree(ROOT.parent / "support/native_runtime_support", support / "native_runtime_support",
+                            ignore=shutil.ignore_patterns("__pycache__"))
             if name in ("slow-helper", "failed-helper"):
                 path = target / "plugin/skills/order-summary/scripts/summarize.py"
                 prefix = "import time\ntime.sleep(120)" if name == "slow-helper" else "raise RuntimeError('deliberate helper failure')"
                 path.write_text(path.read_text().replace("from __future__ import annotations", "from __future__ import annotations\n\n" + prefix))
             elif name == "failed-stop":
-                path = target / "guest/guard.py"
+                path = support / "native_runtime_support/guard.py"
                 original = path.read_text()
                 mutated = original.replace('result = owner.stop(request.get("expected_launch_id"))', 'raise RuntimeError("deliberate stop acknowledgement failure")')
                 if original == mutated:
@@ -79,7 +82,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
                     raise AssertionError("fabricated-model fixture did not reach result forwarding")
                 path.write_text(mutated)
             tag = "native-skill-fixture:" + name + "-" + uuid.uuid4().hex[:10]
-            docker("build", "-q", "-t", tag, str(target), timeout=180)
+            docker("build", "--build-context", "runtime_support=" + str(support), "-q", "-t", tag, str(target), timeout=180)
             image = docker("image", "inspect", tag, "--format", "{{.Id}}")
             package = docker("run", "--rm", "--network", "none", "--entrypoint", "sha256sum", image, "/opt/native-demo/package.json").split()[0]
             cls.variants[name] = (image, package)
