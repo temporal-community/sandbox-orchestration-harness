@@ -30,14 +30,85 @@ The harness is the compute owner. The Connector attaches to the admitted resourc
 
 This placement puts the native process's local file access, hooks and subprocesses inside the runtime. The examples qualify trusted local execution. They do not prove hostile-code confinement, confidentiality from the host operator or greater overall security than another architecture. Runtime credentials can be made available to native code; credential proxies, production egress policy and confidential deployment require their own design and proof.
 
-## Existing tooling reused
+## Merged harness PRs exercised
+
+Both demos use the SDK already present in `main` and `v1` at [`54a010c`](https://github.com/temporal-community/sandbox-orchestration-harness/tree/54a010c833c9cb557cea4fb9a453c70d12e96f9e/sdk). PR26 adds no SDK changes. The links below show the merged SDK and the demo code on [this experimental branch](https://github.com/temporal-community/sandbox-orchestration-harness/tree/native-skill-delivery-v1/examples/agent-runtime-integration).
+
+| Merged PR | SDK code used | Where the demos use it |
+| --- | --- | --- |
+| [#7: native process workloads](https://github.com/temporal-community/sandbox-orchestration-harness/pull/7) | [ExecutionPolicy and RegisterPolicy](https://github.com/temporal-community/sandbox-orchestration-harness/blob/v1/sdk/compute/policy.go#L35) restrict lifecycle operations; [NewSandbox](https://github.com/temporal-community/sandbox-orchestration-harness/blob/v1/sdk/sandbox.go#L266) checks initial options | Both Docker providers register fresh, nonbranching policy: [native Skill](https://github.com/temporal-community/sandbox-orchestration-harness/blob/native-skill-delivery-v1/examples/agent-runtime-integration/native-skill-demo/provider.go#L31), [Agent Kit](https://github.com/temporal-community/sandbox-orchestration-harness/blob/native-skill-delivery-v1/examples/agent-runtime-integration/agent-kit-demo/provider.go#L33). Both owners disable idle suspension. |
+| [#15: resource status and lifecycle](https://github.com/temporal-community/sandbox-orchestration-harness/pull/15) | [ProviderStatus and binding validation](https://github.com/temporal-community/sandbox-orchestration-harness/blob/v1/sdk/compute/provider.go#L44), [receiving Activity checks](https://github.com/temporal-community/sandbox-orchestration-harness/blob/v1/sdk/workflow/activities.go#L28) and ordinary Start cancellation handling | Providers return the instance/provider/queue/configuration context: [native Skill](https://github.com/temporal-community/sandbox-orchestration-harness/blob/native-skill-delivery-v1/examples/agent-runtime-integration/native-skill-demo/provider.go#L211), [Agent Kit](https://github.com/temporal-community/sandbox-orchestration-harness/blob/native-skill-delivery-v1/examples/agent-runtime-integration/agent-kit-demo/provider.go#L289). Commands and deletion pass through the SDK with that status. |
+| [#14: initialization ownership and process cleanup tests](https://github.com/temporal-community/sandbox-orchestration-harness/pull/14) | The controller [claims initialization before policy mutation or allocation](https://github.com/temporal-community/sandbox-orchestration-harness/blob/v1/sdk/workflow/workflow.go#L198) | Each owner's NewSandbox call runs that controller initialization: [native Skill](https://github.com/temporal-community/sandbox-orchestration-harness/blob/native-skill-delivery-v1/examples/agent-runtime-integration/native-skill-demo/workflow.go#L116), [Agent Kit](https://github.com/temporal-community/sandbox-orchestration-harness/blob/native-skill-delivery-v1/examples/agent-runtime-integration/agent-kit-demo/workflow.go#L265). The separate SDK CI job checks competing initialization, real local process cleanup and retained replay. |
+
+PR7 also changes the SmolCloud provider. These demos use their local Docker providers, so their native journeys do not qualify that provider's live launch or deletion. The SDK job's local process fixtures, fake endpoints and replay checks are separate from live hosted-provider execution.
+
+### Policy selected by both Docker providers
+
+This excerpt is from [Agent Kit provider registration](https://github.com/temporal-community/sandbox-orchestration-harness/blob/native-skill-delivery-v1/examples/agent-runtime-integration/agent-kit-demo/provider.go#L31). The native Skill provider registers the same policy.
+
+```go
+compute.RegisterPolicy(providerType, func(config map[string]string) (compute.ExecutionPolicy, error) {
+    if config["lifecycle"] != "fresh" || config["branchable"] != "false" {
+        return compute.ExecutionPolicy{}, fmt.Errorf("local demo requires lifecycle=fresh and branchable=false")
+    }
+    return compute.ExecutionPolicy{
+        Lifecycle:   compute.LifecycleFresh, // PR7: refuse suspension and restoration.
+        NoBranching: true,                   // PR7: refuse branching operations.
+    }, nil
+})
+```
+
+### Resource context returned through the merged SDK
+
+Both providers construct this status in Start. [Agent Kit's provider](https://github.com/temporal-community/sandbox-orchestration-harness/blob/native-skill-delivery-v1/examples/agent-runtime-integration/agent-kit-demo/provider.go#L289) returns it to the SDK controller. The SDK's receiving Activities validate its complete context before command or stop effects; the local provider also checks the admitted configuration and Docker resource.
+
+```go
+status := &compute.ProviderStatus{
+    InstanceID:          id,              // Exact Docker resource.
+    ProviderType:        providerType,    // PR15: issuing provider.
+    TaskQueueName:       queue,           // PR15: original controller queue.
+    ConfigurationDigest: p.digest(queue), // PR15: admitted configuration identity.
+}
+```
+
+### Owner calls into the merged lifecycle code
+
+Both owner Workflows use these SDK operations. The excerpts below come from [Agent Kit RunSkill](https://github.com/temporal-community/sandbox-orchestration-harness/blob/native-skill-delivery-v1/examples/agent-runtime-integration/agent-kit-demo/workflow.go#L254) and its [command helper](https://github.com/temporal-community/sandbox-orchestration-harness/blob/native-skill-delivery-v1/examples/agent-runtime-integration/agent-kit-demo/workflow.go#L224). The linked functions contain the complete error and cleanup handling.
+
+```go
+owned, err := sandbox.NewSandbox(
+    ownerContext,
+    sandbox.Provider{Type: providerType, Config: input.Config},
+    sandbox.WithIdleTimeout(sandbox.NoIdleTimeout), // PR7: fresh policy forbids idle suspension.
+) // Uses the PR14 controller initialization guard and PR15 Start lifetime handling.
+if err != nil {
+    return report, err
+}
+```
+
+```go
+result, err := owned.ExecuteCommand(run, text) // SDK checks policy and routes the admitted status.
+```
+
+```go
+if err := stopNative(cleanup, owned, binding); err != nil {
+    resultErr = err // Demo code checks native process stop separately.
+}
+_, deleteErr := observe(cleanup, 90*time.Second, func(run workflow.Context) (string, error) {
+    return "", owned.Stop(run) // SDK/provider deletion uses the owned resource context.
+})
+```
+
+The examples add native package/job/process checks and Agent Kit consumer supervision around these merged SDK calls. The [CI workflow](../../.github/workflows/tests.yml) runs the SDK initialization/lifecycle/replay checks and both native demo jobs. Each demo's experiment report identifies its observed source and results: [native Skill](native-skill-demo/EXPERIMENT.md), [Agent Kit](agent-kit-demo/EXPERIMENT.md).
+
+## Existing tools
 
 | Component | Responsibility |
 | --- | --- |
 | [Harness SDK](../../sdk) | Provider interfaces, sandbox controller, lifecycle policy, initialization ownership, command routing and owner cleanup |
 | [Temporal Claude integration](https://docs.temporal.io/develop/python/integrations/claude-agent-sdk) | Native transport, connection Worker routing, plugin/hooks APIs and supported client behavior |
 | [Temporal Agent Kit](https://github.com/temporal-community/temporal-agent-kit) | Typed agent operations, native connection event publication, root streams and client submission/attachment |
-| [Temporal custom transport sample](https://github.com/temporalio/samples-python/tree/c687cd265289b17f78f7cfe65926b2785a9a3064/claude_agent_sdk_plugin/plugin_with_custom_transport) | Prior art for Skill/MCP execution in Docker Sandboxes, subprocess delegation and session/workspace hooks |
+| [Temporal custom transport sample](https://github.com/temporalio/samples-python/tree/c687cd265289b17f78f7cfe65926b2785a9a3064/claude_agent_sdk_plugin/plugin_with_custom_transport) | Runs Skills/MCP in Docker Sandboxes with subprocess delegation and session/workspace hooks |
 | [Docker Sandboxes and kits](https://docs.docker.com/ai/sandboxes/customize) | Existing environment, tool and Skill packaging capabilities to compare before introducing another general package system |
 
 The custom transport sample uses Docker Sandboxes (`sbx`). These examples use a local Docker Engine provider implementing the harness contract. The Agent Kit demo delegates native protocol work to the integration's public `SubprocessConnector`. The fixed demo keeps its older pinned process interface. Neither implements a replacement agent framework. The shared SDK is unchanged by this example contribution.
