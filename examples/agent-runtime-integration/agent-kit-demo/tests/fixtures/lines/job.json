@@ -1,0 +1,13 @@
+{
+  "workspace": "workspace",
+  "plugin": "plugin",
+  "skill": "line-demo:line-count",
+  "prompts": ["COUNT_LINES", "READ_EXISTING_REPORT"],
+  "model": "claude-sonnet-4-6",
+  "tools": ["Skill", "Bash"],
+  "allowed_tools": ["Skill", "Bash(python /job/files/plugin/skills/line-count/scripts/count.py*)"],
+  "artifacts": ["artifacts/lines.json"],
+  "runtime_env_file": "../runtime-env.json",
+  "max_turns": 8,
+  "timeout_seconds": 120
+}

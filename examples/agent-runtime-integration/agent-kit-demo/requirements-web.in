@@ -1,0 +1,2 @@
+-r requirements-host.txt
+fastapi==0.137.2
