@@ -173,6 +173,12 @@ jobs:
           .venv/bin/python -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["summary"]["errorCount"] == 3; assert sorted(d["rule"] for d in r["generalDiagnostics"]) == ["reportArgumentType", "reportAssignmentType", "reportAssignmentType"]' "$RUNNER_TEMP/agent-kit-negative-types.json"
       - name: Qualify actual native skills, live delivery and failure journeys
         run: .venv/bin/python tests/qualify.py --output "$RUNNER_TEMP/agent-kit-proof"
+      - name: Qualify separate Compose services and console API
+        run: |
+          python3 stack.py --output "$RUNNER_TEMP/agent-kit-console" prepare
+          python3 stack.py --output "$RUNNER_TEMP/agent-kit-console" up
+          docker compose --env-file "$RUNNER_TEMP/agent-kit-console/compose.env" -f compose.yaml run --rm client python tests/probe_compose.py
+          python3 stack.py --output "$RUNNER_TEMP/agent-kit-console" down
       - name: Retain synthetic proof
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -180,6 +186,7 @@ jobs:
           name: agent-kit-synthetic-evidence
           path: |
             ${{ runner.temp }}/agent-kit-proof
+            ${{ runner.temp }}/agent-kit-console
             ${{ runner.temp }}/agent-kit-negative-types.json
             examples/agent-runtime-integration/agent-kit-demo/.build/runtime.json
           if-no-files-found: ignore

@@ -1,0 +1,99 @@
+name: ${AGENT_KIT_PROJECT:?use stack.py prepare first}
+x-service: &service
+  image: ${AGENT_KIT_SERVICE_IMAGE:?missing service image}
+  build:
+    context: .
+    dockerfile: services/Dockerfile
+    additional_contexts:
+      agentkit: .build/agent-kit
+      artifacts: .build
+      runtime_support: ../support
+  environment: &environment
+    TEMPORAL_ADDRESS: temporal:7233
+    AGENT_KIT_DEPLOYMENT: compose
+    AGENT_KIT_OUTPUT: ${AGENT_KIT_OUTPUT:?missing output}
+    AGENT_KIT_PAYLOAD_DIR: ${AGENT_KIT_OUTPUT}/payloads
+    AGENT_KIT_PROJECT: ${AGENT_KIT_PROJECT}
+    AGENT_KIT_NETWORK: agent-kit-${AGENT_KIT_PROJECT}
+    NATIVE_DEMO_IMAGE: ${NATIVE_DEMO_IMAGE:?missing native image}
+    NATIVE_DEMO_PACKAGE: ${NATIVE_DEMO_PACKAGE:?missing native package}
+  volumes:
+    - type: bind
+      source: ${AGENT_KIT_OUTPUT}
+      target: ${AGENT_KIT_OUTPUT}
+      bind:
+        create_host_path: false
+  networks: [control]
+  init: true
+  stop_grace_period: 45s
+  depends_on:
+    temporal:
+      condition: service_healthy
+services:
+  temporal:
+    image: temporalio/temporal:1.9.1@sha256:ad4c82c97bd12b417d1ea942610dbcd511afb250c4d5ed26c694009533df447e
+    command: [server, start-dev, --ip, 0.0.0.0, --headless, --db-filename, /data/temporal.db]
+    volumes:
+      - type: bind
+        source: ${AGENT_KIT_OUTPUT}/temporal
+        target: /data
+        bind:
+          create_host_path: false
+    networks: [control]
+    healthcheck:
+      test: [CMD, temporal, --address, 127.0.0.1:7233, operator, cluster, health]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+  go-worker:
+    <<: *service
+    command: [/opt/go-worker]
+    volumes:
+      - type: bind
+        source: ${AGENT_KIT_OUTPUT}
+        target: ${AGENT_KIT_OUTPUT}
+        bind:
+          create_host_path: false
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [control, native]
+  python-worker:
+    <<: *service
+    command: [python, run_worker.py]
+    volumes:
+      - type: bind
+        source: ${AGENT_KIT_OUTPUT}
+        target: ${AGENT_KIT_OUTPUT}
+        bind:
+          create_host_path: false
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [control, native]
+  console:
+    <<: *service
+    ports: ["127.0.0.1:${AGENT_KIT_PORT:-18019}:8000"]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=8)"]
+      interval: 3s
+      timeout: 10s
+      retries: 30
+  model:
+    image: ${NATIVE_DEMO_IMAGE}
+    entrypoint: [/opt/native-demo/venv/bin/python]
+    command: [/fixtures/model.py]
+    volumes:
+      - ./tests:/fixtures:ro
+    networks:
+      control: {}
+      native:
+        aliases: [model]
+    environment:
+      SYNTHETIC_DELAY_SECONDS: "2"
+    read_only: true
+  client:
+    <<: *service
+    profiles: [tools]
+    command: [python, app.py, --help]
+networks:
+  control: {}
+  native:
+    name: agent-kit-${AGENT_KIT_PROJECT}
+    internal: true

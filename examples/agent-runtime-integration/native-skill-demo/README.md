@@ -6,6 +6,8 @@ The local scripted model selects real Skill and Bash calls. It returns the helpe
 
 The [experiment report](EXPERIMENT.md) explains the execution boundary, local skill loading, message path, synthetic CI evidence and limits.
 
+The [evidence checklist](EVIDENCE.md) identifies the tested claims, exact hosted revision, observations and limits. The [master checklist](../EVIDENCE.md) compares proof across both demos.
+
 Both demos consume the [shared support package](../support/README.md). Keep the parent directory when you use this example. `prepare.py` installs that local Python package and passes its source to Docker BuildKit as a named context. Go resolves the shared module through the local module replacement. Each example retains its existing dependency pins and native SDK interface.
 
 ## Prerequisites

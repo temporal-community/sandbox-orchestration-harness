@@ -7,13 +7,13 @@ These experimental examples connect native Claude execution to compute owned by 
 | Example | Purpose | Run instructions |
 | --- | --- | --- |
 | Native Skill demo | Run a fixed order-summary Skill and its real helper, resume the native session and independently check the result | [native-skill-demo](native-skill-demo/README.md) |
-| Agent Kit demo | Run caller-selected Skills, files and options through a typed operation; read live events from an outside consumer | [agent-kit-demo](agent-kit-demo/README.md) |
+| Agent Kit demo | Start separate Compose services, select either synthetic Skill in the upstream browser console and read native responses/tools; retain host diagnostics | [agent-kit-demo](agent-kit-demo/README.md) |
 
 The native Skill demo preserves its fixed workload and dependency pins. The Agent Kit demo has its own compatible pins and two different configuration-selected synthetic Skills. Each example keeps a separate Go module and Python environment. Both consume the [shared support](support/README.md) through their ordinary setup. Follow its own build and run commands; the repository's lifecycle-example `make bins` target does not set these up.
 
 ## Execution and ownership
 
-Temporal Workers, Python SDK orchestration, the Connector and the event consumer run on the host. The Claude Code CLI process, Skill files, helpers and writable workspace run inside a Docker container. Model inference normally runs at a model provider; the supplied synthetic model fixtures perform no inference.
+Temporal Workers, Python SDK orchestration, the Connector and the event consumer run outside the job container. The fixed demo and host diagnostic path run these processes on the host. The Agent Kit Compose path runs separate supporting service containers and the upstream browser console. The Claude Code CLI process, Skill files, helpers and writable workspace run inside a dynamically allocated Docker job container. Model inference normally runs at a model provider; the supplied synthetic model fixtures perform no inference.
 
 ```mermaid
 flowchart LR
@@ -126,7 +126,7 @@ The [shared support](support/README.md) owns common identity, Docker control, gu
 
 ## Evidence and limits
 
-Both demos execute actual local SKILL.md instructions and helpers. Scripted model behavior is a synthetic fixture. The native Skill demo exercises two input files and nine live failure/lifecycle cases. The Agent Kit qualifier executes twenty tests covering two Skills, actual payload conversion/storage and Go/Python binding, live supervisor receipts, reconnect, consumer failure/no progress, interrupted native/Worker execution and admission/artifact/cleanup failures. Child READMEs own exact commands and expected results. Hosted CI runs ordinary entrypoints and retains runtime metadata, reports and logs.
+Both demos execute actual local SKILL.md instructions and helpers. Scripted model behavior is a synthetic fixture. The native Skill demo exercises two input files and nine live failure/lifecycle cases. The Agent Kit qualifier covers two Skills, actual payload conversion/storage and Go/Python binding, live supervisor receipts, reconnect, consumer failure/no progress, interrupted native/Worker execution, incomplete admission recovery and admission/artifact/cleanup failures. Child READMEs own exact commands and expected results. Hosted CI runs ordinary entrypoints and retains runtime metadata, reports and logs.
 
 Supported interrupted-turn repetition retains local session/workspace files and uses repeat-safe fixture effects. Tools, hooks and approvals can repeat. This is not general replacement-host recovery or exactly-once external execution. Root-stream replay can repeat receipts or omit nested detail; native subagent coverage is incomplete. Local payload storage is single-host storage. See the [Agent Kit event contract](agent-kit-demo/README.md#event-and-consumer-contract) and [fixed experiment report](native-skill-demo/EXPERIMENT.md) for their separate limits.
 

@@ -1,10 +1,12 @@
 # Agent Kit demo for portable native Skills
 
-This experimental application runs a caller supplied local Skill and helper through a typed Agent Kit operation. A Go Workflow owns one Docker runtime. Python Workers stay on the host. The native Claude CLI, Skill files and helpers run inside the runtime. The handler uses `AgentKitClaudeSDKClient` directly. The [fixed skill demo](../native-skill-demo/README.md) remains a separate example with its original pins and behavior.
+This experimental application runs a caller supplied local Skill and helper through a typed Agent Kit operation. A Go Workflow owns one Docker job runtime. Docker Compose runs separate Temporal, Go Worker, Python Worker, API/console and synthetic model services. The native Claude CLI, Skill files and helpers run inside the job runtime. The handler uses `AgentKitClaudeSDKClient` directly. The [fixed skill demo](../native-skill-demo/README.md) remains a separate example with its original pins and behavior.
 
 The application accepts a local plugin directory, workspace files, prompts, model, tools, allowed tools, turn/time limits and relative artifact paths. It returns execution metadata and hashes of declared files. It does not require an order-summary output schema. The two synthetic configurations select an order summary and a line count without a production code change. Their model server is a test fixture that selects real native tools and reads their actual output. It performs no inference.
 
 The [experiment report](EXPERIMENT.md) records the verified source, hosted evidence, local Skill execution, live consumer observations, failure checks and limits.
+
+The [evidence checklist](EVIDENCE.md) identifies the tested claims, commands, observed results and limits. The [master checklist](../EVIDENCE.md) compares proof across both demos.
 
 Both demos consume the [shared support package](../support/README.md). Keep the parent directory when you use this example. `prepare.py` installs that local Python package and passes its source to Docker BuildKit as a named context. Go resolves the shared module through the local module replacement. Each example retains its existing dependency pins and native SDK interface.
 
@@ -15,14 +17,114 @@ The supplied commands run a local synthetic job through the real Agent Kit, Clau
 | Capability | What you can run or observe | Implementation or configuration |
 | --- | --- | --- |
 | Caller supplied Skills | Select the plugin, files, prompts, tools, limits and artifact paths. The fixtures run an order summary or a line count. | [Job preparation](job.py), [order configuration](tests/fixtures/orders/job.json), [line configuration](tests/fixtures/lines/job.json) |
-| Native execution | Run the Claude CLI and Skill helper inside one Docker runtime. Python and Go Workers run on the host. | [Agent Kit handler](native_workflow.py), [Connector](connector.py), [Go owner](workflow.go) |
+| Native execution | Run the Claude CLI and Skill helper inside one Docker job runtime. Python and Go Workers run in supporting services or on the diagnostic host. | [Agent Kit handler](native_workflow.py), [Connector](connector.py), [Go owner](workflow.go) |
 | Live response and tool events | Read streamed text, Skill/Bash requests, tool results and turn/model events through Agent Kit's attachment API. | [Consumer commands](app.py), [watch instructions](#watch-responses-and-tool-execution), [pinned Agent Kit streaming API](https://github.com/temporal-community/temporal-agent-kit/blob/42b79415fe9823ec387ca013af94a9fa0517e37a/docs/api/README.md) |
 | Consumer reconnect | Stop and restart the consumer with its saved identity and root cursor while the job continues. Receipts can repeat after a crash. | [Event and consumer contract](#event-and-consumer-contract), [live qualification](tests/test_live.py) |
 | Results and checked cleanup | Inspect the owner result for declared artifact hashes, native process stop and compute deletion. A text response alone does not prove success. | [Go owner](workflow.go), [inspection command](app.py), [experiment evidence](EXPERIMENT.md) |
 
-The terminal display below uses standard `tail` and optional `jq`. These are not Agent Kit commands. The demo's existing `app.py attach` command consumes Agent Kit's stream and saves receipts for that display. The [Agent Kit browser console](#agent-kit-browser-console) is an upstream feature; this demo does not connect its job admission and Go owner to that console. The demo also does not provide general replacement-host recovery, cloud allocation or confidential deployment. See [ownership, credentials and limits](#ownership-credentials-and-limits) before using other workloads.
+The [Agent Kit browser console](#agent-kit-browser-console) connects fixture selection to the Go compute owner and shows its native event stream. The host diagnostic commands below use `app.py attach` and standard `tail` or optional `jq`. The demo does not provide general replacement-host recovery, cloud allocation or confidential deployment. See [ownership, credentials and limits](#ownership-credentials-and-limits) before using other workloads.
 
-## Prerequisites and build
+## Start the Compose console
+
+### Host requirements
+
+The qualified environment is Linux x86_64 with local Docker Engine, including Linux running inside WSL 2. Run the commands in that Linux shell. Windows PowerShell and native macOS execution are not qualified paths for these scripts.
+
+| Install or provide on the host | Requirement |
+| --- | --- |
+| Repository checkout | Keep `agent-kit-demo`, sibling `support`, and the repository `sdk` directory. Copying this demo directory alone is insufficient. |
+| Docker Engine and Docker CLI | Run Linux containers through `unix:///var/run/docker.sock`. The shell user must have access to that socket. Docker Desktop is not required for the qualified local Engine setup. |
+| Docker Compose and Buildx/BuildKit | Provide `docker compose`, builds with named additional contexts, and Compose readiness waiting. The legacy `docker-compose` command is not used. |
+| Git | Preparation checks out the exact upstream Agent Kit source pin. |
+| Go | Use Go 1.26.2 or later, compatible with `../../../sdk/go.mod`. Preparation builds the Go service executable on the host. |
+| Python and uv | Provide Python 3.12, `uv` and `uvx` from uv 0.13.0. Preparation creates this demo's `.venv` and installs locked packages. |
+| Browser | Use a browser with JavaScript enabled. Local verification exercises Chromium. |
+| Network and filesystem | Initial preparation downloads public source, packages and images. Provide writable checkout/build paths and a fresh absolute output path visible to the daemon. |
+
+[Docker Desktop includes Engine, CLI and Compose](https://docs.docker.com/compose/install/), but that alone does not qualify this demo on every platform. On Windows, Docker Desktop's WSL 2 backend is a possible configuration to validate, not a tested substitute for the local Engine setup. It must expose the required Linux socket and preserve daemon-visible paths for job mounts created by the service Workers. Docker Desktop's [Docker VMM mode has no socket inside the WSL distribution](https://docs.docker.com/desktop/features/wsl/#use-docker-from-wsl-distributions-with-docker-vmm), so it does not meet this example's socket contract. Native macOS/Desktop path translation and remote Docker daemons are outside the qualified configuration. A Linux x86_64 virtual machine can keep the checkout, daemon and output in one filesystem namespace.
+
+The daemon must see the same absolute output path as the Linux shell and service containers. [Bind mounts resolve on the daemon host](https://docs.docker.com/engine/storage/bind-mounts/#considerations-and-constraints). Use an output path without spaces or Compose interpolation characters. Preparation refuses an existing output directory. Keep port 18019 available, or select another port during preparation.
+
+Check installed tools and daemon access before preparation:
+
+```bash
+git --version
+go version
+python3 --version
+uv --version
+uvx --version
+docker --host unix:///var/run/docker.sock info
+docker compose version
+docker buildx version
+```
+
+Node, pnpm, the browser asset build, the native Claude CLI and the Temporal server run or build inside containers. They need no separate host installation for the Compose path. The host diagnostic path below additionally needs Temporal CLI 1.9.1. The supplied fixtures need no model account, API key, paid inference or cloud allocation.
+
+### Files and disk space
+
+| Location | Content and lifetime |
+| --- | --- |
+| Checkout and sibling modules | Demo source, local Skill fixtures, shared support and SDK source. Keep them together. |
+| `.build/` | Pinned upstream checkout, built wheel, Go executable and runtime provenance. Preparation creates these files. |
+| `.venv/` | The demo's Python environment with locked web/host dependencies. |
+| Docker image/build storage | Downloaded base images, native/service images, browser build layers and build cache. |
+| Selected output directory | `compose.env`, build logs, identities, `temporal/`, `payloads/`, and `jobs/<job-id>/` with prepared packages, workspaces, artifacts and consumer state. Safe shutdown retains this directory. |
+| Tool caches | Git, uv and Go downloads or build caches outside the checkout. Their size depends on existing cache contents. |
+
+No measured minimum RAM or free-disk requirement is established for this experiment. Allow space for image builds, tool caches and retained job output. Repeated qualification retains more evidence. Inspect usage with `docker system df` and `du -sh .build .venv /tmp/agent-kit-console` after preparation. Local payload storage has no automatic garbage collection.
+
+### Build and start
+
+Run these commands from this demo directory. Select a new absolute output directory for every deployment.
+
+```bash
+python3 stack.py --output /tmp/agent-kit-console prepare
+python3 stack.py --output /tmp/agent-kit-console up
+```
+
+Open http://127.0.0.1:18019 in a browser. Select **Order summary (synthetic)** to create the first job. Select **Line count (synthetic)** to create the second. Each selection prepares the supplied configuration, starts `RunSkill` on the Go owner queue, persists its owner/child identities and admits only its typed `execute` operation. The console shows actual `Synthetic progress. ` responses, Skill/Bash inputs, tool results and terminal state. The endpoint scripts model responses; the real native CLI executes the Skills and helpers. Arbitrary chat and runtime configuration edits are disabled. A browser text reply or idle agent alone is not success.
+
+```bash
+python3 stack.py --output /tmp/agent-kit-console status
+python3 stack.py --output /tmp/agent-kit-console logs
+python3 stack.py --output /tmp/agent-kit-console inspect
+```
+
+The session list and workflow status show the Go owner outcome. The agent status and event stream still belong to the admitted child. `GET /demo/outcome/<child-workflow-id>` returns the owner's validated artifacts or job failure separately from consumer state. Successful orders produce `jobs/<job-id>/workspace/project/result.json`; lines produce `jobs/<job-id>/workspace/project/artifacts/lines.json`. Keep this output directory for evidence. The API `/health` checks shared payload identity, both worker queues and the synthetic endpoint before submission. Poller freshness has the pinned upstream two minute limit. Compose also checks Temporal readiness. Use `--port 18020` before `prepare` for a separate browser port.
+
+Refresh the same browser session during a running job to reconnect. The console uses its existing persisted stream state and root cursor. This does not create another job or imply cancellation. Close the session with the console stop control to cancel its owner and wait for owner settlement. Browser disconnect, API restart and `compose down` do not establish native cleanup. The event and replay limits below also apply to the browser.
+
+The command client can start either fixture through the same owner-aware API:
+
+```bash
+python3 stack.py --output /tmp/agent-kit-console orders
+python3 stack.py --output /tmp/agent-kit-console lines
+```
+
+For the existing cursor-file consumer, use the generated environment and committed Compose file. Replace `<job-id>` with the admitted job directory:
+
+```bash
+docker compose --env-file /tmp/agent-kit-console/compose.env -f compose.yaml run --rm client python app.py attach --state /tmp/agent-kit-console/jobs/<job-id>/consumer.json --stop-after 8
+docker compose --env-file /tmp/agent-kit-console/compose.env -f compose.yaml run --rm client python app.py attach --state /tmp/agent-kit-console/jobs/<job-id>/consumer.json
+```
+
+Only Go and Python Workers receive the Docker socket. The API, UI, synthetic model and native job receive no socket or Namespace credential. The browser port binds only to loopback. The native network is internal. The service workers share a separate control network with Temporal. Docker control access and trusted host mounts do not provide confidentiality from the host or confinement for hostile code.
+
+### Safe shutdown and interrupted services
+
+```bash
+python3 stack.py --output /tmp/agent-kit-console down
+```
+
+This disables admission, reconciles every retained admission, requests owner cancellation for active jobs, waits for settlement, records outcomes and checks every admitted job's exact container name for absence before stopping supporting services. A missing consumer file is recovered from the admission's deterministic owner ID and actual Temporal run. An unreadable record, unknown owner or failed recovery returns an explicit unresolved-admission error and leaves controls available. The command retains Temporal data, payloads, jobs, artifacts and logs. A remaining container or failed API call also leaves controls running and reports failure. Inspect `drain.json`, `jobs/*/shutdown-outcome.json` and `services.log`; a settled failed owner remains failed.
+
+After abrupt service loss or a direct Compose down, retain the same output and restart its services with `up`. Inspect its sessions and owner failures, then use the safe `down` command. If its persistent draining marker exists, admission remains disabled. Do not remove evidence or force-delete unrelated containers. Use the admitted job ID and Docker labels to inspect unresolved resources. A restart does not migrate a native connection or prove recovery.
+
+The service Dockerfile builds the unmodified console from the existing Agent Kit source pin and its frozen pnpm lock with pnpm 12.8.2. It does not use a registry Agent Kit release. `requirements-web.txt` preserves every existing host pin and adds only exact FastAPI and annotated-doc versions. Source, wheel, native package/image, service image, Go executable, web lock and Compose digests are retained in `deployment.json`, `build-identity.json` and the build logs. New base images use digest pins in the Dockerfile and Compose file.
+
+Run the deployment probe with `docker compose --env-file /tmp/agent-kit-console/compose.env -f compose.yaml run --rm client python tests/probe_compose.py`. It checks both Skills, actual event delivery, CLI root cursor reconnect, stable admission retry, validated artifacts, owner history and cancellation. It retains each run in a new `probe-*` directory. This API/CLI check complements the real browser journey; it does not replace it.
+
+## Host diagnostic prerequisites and build
 
 Use Linux, local Docker Engine, Go compatible with `../../../sdk/go.mod`, Python 3.12, uv 0.13.0 and Temporal CLI 1.9.1. Docker commands use `unix:///var/run/docker.sock`. Run these commands from `examples/agent-runtime-integration/agent-kit-demo`:
 
@@ -102,9 +204,9 @@ The same watch commands work for the line-count configuration or another caller 
 
 ### Agent Kit browser console
 
-The pinned Agent Kit source also includes a browser console and HTTP API. Its documented server command is `temporal-agent-kit serve agents.toml`, with the console at `http://localhost:8000`. The [upstream setup guide](https://github.com/temporal-community/temporal-agent-kit/blob/42b79415fe9823ec387ca013af94a9fa0517e37a/README.md#how-the-pieces-run) describes the server, agent registry and Workers.
+The Compose path above serves the actual pinned Agent Kit console. `console.py` mounts `create_agent_kit_app` after application routes for fixture discovery, owner admission, child-session lookup, owner outcome and settled cancellation. It reuses upstream attachment, event rendering and agent status. The default upstream session registry excludes children and starts agents directly, so registration or `serve agents.toml` alone cannot preserve this demo's owner contract. Temporal's separate workflow UI does not replace this response display. The [upstream setup guide](https://github.com/temporal-community/temporal-agent-kit/blob/42b79415fe9823ec387ca013af94a9fa0517e37a/README.md#how-the-pieces-run) describes the general server.
 
-This demo supplies a command line consumer, not an `agents.toml` registration or a console integration for its Go owner. The upstream `serve` command alone does not connect that console to this demo's job admission and runtime lifecycle. Use the terminal watch path above for this example. Browser support requires an application integration with the existing Agent Kit API and console. Temporal's separate workflow UI shows Workflow execution details; it does not replace the agent response display.
+The upstream Agent chat pane streams response text, then replaces that item with the final typed operation result. It does not retain every intermediate response as a continuous conversation. Use the Logs pane or the supported terminal event consumer to inspect retained published output. Root-stream and nested-event limits below still apply.
 
 ## Event and consumer contract
 

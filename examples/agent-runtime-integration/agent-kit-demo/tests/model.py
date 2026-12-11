@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import uuid
 import time
@@ -118,6 +119,7 @@ class Handler(BaseHTTPRequestHandler):
                 value = answer(body)
                 print(json.dumps({"answer": value}), flush=True)
                 data, content_type = stream(value, body.get("model", "claude")), "text/event-stream"
+                time.sleep(float(os.environ.get("SYNTHETIC_DELAY_SECONDS", "0")))
             else:
                 raise ValueError("unknown fixture endpoint")
             self.send_response(200)

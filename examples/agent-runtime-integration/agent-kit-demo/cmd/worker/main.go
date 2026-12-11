@@ -16,7 +16,8 @@ func main() {
 	if address == "" {
 		address = "127.0.0.1:7233"
 	}
-	if !strings.HasPrefix(address, "127.0.0.1:") && !strings.HasPrefix(address, "localhost:") {
+	compose := os.Getenv("AGENT_KIT_DEPLOYMENT") == "compose" && address == "temporal:7233"
+	if !strings.HasPrefix(address, "127.0.0.1:") && !strings.HasPrefix(address, "localhost:") && !compose {
 		log.Fatal("a local Temporal endpoint is required")
 	}
 	c, err := client.Dial(client.Options{HostPort: address})

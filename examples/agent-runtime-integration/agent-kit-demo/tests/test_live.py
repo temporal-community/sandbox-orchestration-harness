@@ -15,7 +15,9 @@ import sys
 import time
 import unittest
 import uuid
+from unittest.mock import AsyncMock, MagicMock, patch
 
+from fastapi import FastAPI
 from temporalio.client import WorkflowFailureError, WorkflowExecutionStatus
 from temporalio.worker import Replayer, Worker
 from temporalio.contrib.pydantic import PydanticPayloadConverter
@@ -26,6 +28,7 @@ from connector import Binding, control
 from native_workflow import PortableSkillAgent
 from runtime import connect
 from support import prepared
+import console
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -102,7 +105,7 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
                         pass
                 await asyncio.sleep(0.1)
 
-    async def completed(self, *, success: bool = True, require_stop: bool = True) -> dict:
+    async def completed(self, *, success: bool = True, require_stop: bool = True, require_deletion: bool = True) -> dict:
         """Require actual owner outcome, stopped observations and owned deletion."""
         if success:
             result = await asyncio.wait_for(self.handle.result(), 180)
@@ -115,7 +118,8 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(WorkflowFailureError):
                 await asyncio.wait_for(self.handle.result(), 180)
             result = {}
-        self.assertFalse(docker("ps", "-aq", "--filter", "label=native-demo.job=" + self.state.job_id))
+        present = bool(docker("ps", "-aq", "--filter", "label=native-demo.job=" + self.state.job_id))
+        self.assertEqual(present, not require_deletion)
         history = await self.handle.fetch_history()
         (self.root / "owner-history.json").write_text(history.to_json())
         stop_requests = set()
@@ -235,6 +239,66 @@ class LiveTests(unittest.IsolatedAsyncioTestCase):
         await self.launch(artifacts=["missing.json"])
         await self.active()
         await self.completed(success=False)
+
+    async def test_partial_admission_is_recovered_before_drain(self) -> None:
+        """A real owner remains visible and reaches cleanup after its first state write fails."""
+        upstream = FastAPI()
+        upstream.state.temporal = self.client
+        writer = MagicMock()
+        writer.wait_closed = AsyncMock()
+        environment = {"AGENT_KIT_OUTPUT": str(self.root), "NATIVE_DEMO_IMAGE": self.runtime["image"],
+                       "NATIVE_DEMO_PACKAGE": self.runtime["package"], "AGENT_KIT_NETWORK": self.network}
+        identity = str(uuid.uuid4())
+        with patch.dict(os.environ, environment), patch.object(console, "settings", return_value=("local", self.root)), \
+                patch.object(console, "create_agent_kit_app", return_value=upstream), \
+                patch.object(console.asyncio, "open_connection", AsyncMock(return_value=(None, writer))):
+            application = console.create_app()
+            create = next(route.endpoint for route in application.routes if getattr(route, "path", None) == "/api/sessions" and "POST" in route.methods)
+            listing = next(route.endpoint for route in application.routes if getattr(route, "path", None) == "/api/sessions" and "GET" in route.methods)
+            drain = next(route.endpoint for route in application.routes if getattr(route, "path", None) == "/demo/drain")
+            with patch("app.save", side_effect=OSError("synthetic consumer persistence failure")):
+                with self.assertRaisesRegex(OSError, "consumer persistence failure"):
+                    await create(console.CreateSession(agent_workflow_type="orders", session_id=uuid.UUID(identity)))
+            self.handle = self.client.get_workflow_handle("agent-kit-" + identity)
+            self.state_path = self.root / "jobs" / identity / "consumer.json"
+            self.assertFalse(self.state_path.exists())
+            async with asyncio.timeout(30):
+                while not self.container:
+                    self.container = docker("ps", "-aq", "--filter", "label=native-demo.job=" + identity)
+                    await asyncio.sleep(0.1)
+            rows = await listing()
+            self.assertEqual([row["job_id"] for row in rows["sessions"]], [identity])
+            self.assertTrue(self.state_path.exists())
+            result = await drain()
+            self.assertEqual([row["job_id"] for row in result["settled"]], [identity])
+            self.assertNotEqual(result["settled"][0]["owner_status"], "RUNNING")
+            self.assertNotIn("result", result["settled"][0])
+            self.assertFalse(docker("ps", "-aq", "--filter", "id=" + self.container))
+            (self.root / "partial-admission-drain.json").write_text(json.dumps(result, indent=2))
+            (self.root / "owner-history.json").write_text((await self.handle.fetch_history()).to_json())
+
+    async def test_owned_deletion_failure_prevents_owner_success(self) -> None:
+        """Refuse actual owned rm after native completion and keep the owner unsuccessful."""
+        await self.launch()
+        await self.active()
+        marker = Path(os.environ["AGENT_KIT_DELETE_REFUSAL"])
+        marker.write_text(json.dumps({"container": self.container}))
+        try:
+            await self.completed(success=False, require_deletion=False)
+            history = (self.root / "owner-history.json").read_text()
+            self.assertIn("synthetic owned deletion refusal", history)
+            self.assertIn("compute deletion is unproved", history)
+            artifact = Path(self.job["job_root"]) / "workspace/project/result.json"
+            self.assertEqual(json.loads(artifact.read_text())["job_id"], self.state.job_id)
+            refused = [json.loads(line) for line in marker.with_suffix(".jsonl").read_text().splitlines()]
+            self.assertTrue(any(row["refused"][-1] == self.container and row["exit_status"] == 73 for row in refused))
+            (self.root / "deletion-refusal.json").write_text(json.dumps(refused, indent=2))
+        finally:
+            marker.unlink(missing_ok=True)
+            if docker("ps", "-aq", "--filter", "id=" + self.container):
+                docker("rm", "-f", self.container)
+            (self.root / "fixture-containment.json").write_text(json.dumps({"container": self.container,
+                "absent_after_fixture_cleanup": not bool(docker("ps", "-aq", "--filter", "id=" + self.container))}))
 
     async def test_actual_payload_storage_and_inline_control_boundary(self) -> None:
         """Round-trip an actual offload claim with the configured Python converter."""

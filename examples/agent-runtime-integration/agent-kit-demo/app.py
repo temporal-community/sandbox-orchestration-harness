@@ -16,6 +16,7 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
 from temporalio.client import WorkflowExecutionStatus
+from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporal_agent_kit.agent_client import AgentClient
 from temporal_agent_kit.agent_protocol import AgentEvent
 
@@ -108,7 +109,7 @@ async def submit(path: Path) -> None:
     save(path, state)
 
 
-async def start(prepared: Path, path: Path, image: str, package: str, network: str) -> None:
+async def start(prepared: Path, path: Path, image: str, package: str, network: str, *, admission_id: str | None = None) -> None:
     """Start the Go owner, persist identity, then admit the typed operation."""
     if path.exists():
         raise ValueError("consumer state already exists; use submit, attach or inspect")
@@ -116,7 +117,7 @@ async def start(prepared: Path, path: Path, image: str, package: str, network: s
     if len(raw) > 256 * 1024:
         raise ValueError("prepared metadata exceeds the cross-language bound")
     value = json.loads(raw)
-    job_id = str(uuid.uuid4())
+    job_id = str(uuid.UUID(admission_id)) if admission_id else str(uuid.uuid4())
     config = {"image": image, "package": package, "network": network, "job": job_id,
               "bootstrap": "none", "lifecycle": "fresh", "branchable": "false",
               "job_root": value["job_root"], "job_package": value["job_package"],
@@ -124,7 +125,9 @@ async def start(prepared: Path, path: Path, image: str, package: str, network: s
     client = await connect()
     owner_id = "agent-kit-" + job_id
     owner = await client.start_workflow("RunSkill", {"config": config, "request": value["request"]},
-                                        id=owner_id, task_queue="agent-kit-go")
+                                        id=owner_id, task_queue="agent-kit-go",
+                                        id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+                                        id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE)
     state = ConsumerState(consumer_id=str(uuid.uuid4()), job_id=job_id,
                           owner_workflow_id=owner.id, owner_run_id=owner.first_execution_run_id or "",
                           agent_workflow_id=owner_id + "-native")

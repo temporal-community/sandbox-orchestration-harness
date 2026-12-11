@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import socket
 import subprocess
 import sys
@@ -32,6 +33,17 @@ def main() -> None:
         "AGENT_KIT_LIVE": "1", "AGENT_KIT_PROOF": str(output), "PYTHONDONTWRITEBYTECODE": "1",
         "NATIVE_DEMO_IMAGE": runtime["image"], "NATIVE_DEMO_PACKAGE": runtime["package"],
         "AGENT_KIT_PAYLOAD_DIR": str(output / "payloads")}
+    fixture_bin = output / "fixture-bin"
+    fixture_bin.mkdir()
+    wrapper = fixture_bin / "docker"
+    shutil.copyfile(ROOT / "tests/docker_delete_refusal.py", wrapper)
+    wrapper.chmod(0o755)
+    environment["AGENT_KIT_DELETE_REFUSAL"] = str(output / "delete-refusal.json")
+    real_docker = shutil.which("docker")
+    if real_docker is None:
+        raise RuntimeError("Docker CLI is required")
+    go_environment = {**environment, "AGENT_KIT_REAL_DOCKER": real_docker,
+                      "PATH": str(fixture_bin) + os.pathsep + os.environ["PATH"]}
     processes = []
     files = []
     try:
@@ -54,7 +66,7 @@ def main() -> None:
         for name, command in (("go-worker", [str(output / "go-worker")]), ("python-worker", [sys.executable, str(ROOT / "run_worker.py")])):
             log = (output / (name + ".log")).open("wb")
             files.append(log)
-            processes.append(subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT))
+            processes.append(subprocess.Popen(command, cwd=ROOT, env=go_environment if name == "go-worker" else environment, stdout=log, stderr=subprocess.STDOUT))
         environment["AGENT_KIT_WORKER_PID"] = str(processes[-1].pid)
         with (output / "tests.log").open("wb") as log:
             result = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", args.pattern, "-v"], cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=1200)

@@ -1,4 +1,4 @@
-"""Build the pinned Agent Kit wheel and native runtime without changing dependencies."""
+"""Build the pinned Agent Kit wheel and native runtime with locked host/web dependencies."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ def main() -> None:
     if not environment.exists():
         run("uv", "venv", "--python", "3.12", str(environment))
     python = str(environment / "bin/python")
-    run("uv", "pip", "install", "--python", python, "--require-hashes", "-r", str(ROOT / "requirements-host.txt"))
+    run("uv", "pip", "install", "--python", python, "--require-hashes", "-r", str(ROOT / "requirements-web.txt"))
     run("uv", "pip", "install", "--python", python, "--no-deps", "--reinstall", str(wheel))
     run("uv", "pip", "check", "--python", python)
     run("uv", "pip", "install", "--python", python, "--no-deps", "--reinstall", str(ROOT.parent / "support"))
