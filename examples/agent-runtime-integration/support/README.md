@@ -12,7 +12,7 @@ Run these checks from this directory after the fixed demo's setup:
 GOWORK=off go test -count=1 ./...
 GOWORK=off go vet ./...
 ../native-skill-demo/.venv/bin/python -m unittest discover -s tests -v
-../native-skill-demo/.venv/bin/pyright --pythonpath ../native-skill-demo/.venv/bin/python native_runtime_support/contracts.py native_runtime_support/docker.py tests/types/valid.py
+../native-skill-demo/.venv/bin/pyright --pythonpath ../native-skill-demo/.venv/bin/python native_runtime_support/contracts.py native_runtime_support/docker.py native_runtime_support/claude_transcript.py tests/types/valid.py
 ```
 
 `tests/types/invalid.py` must produce four Pyright errors. `GOWORK=off go test -tags contractnegative ./testdata/negative` must fail compilation with four type errors. These fixtures reject a base binding used as a prepared job, a process-stop result used as compute deletion, unsupported operation input and invalid artifact values. `testdata/wire.json` supplies the common flat JSON values for Go and Python. Each demo's ordinary checks remain required. Shared unit tests do not replace actual native Skill execution.
@@ -30,6 +30,62 @@ GOWORK=off go vet ./...
 | Native stop and compute deletion | Repeated provider and owner checks | `VerifyStop` returns `ProcessStop`; `Delete` returns `ComputeDeletion`. Demo owners still sequence child settlement, native stop, collection and compute deletion |
 | Output return | Fixed inline report or caller-declared files | Shared artifact descriptors and bounds; fixed owner retains its independent report calculation, Agent Kit retains host workspace retrieval |
 | Operations, hooks, events, recovery and supervision | Agent Kit and application | Unchanged Agent Kit client/hooks and application consumer; no shared agent loop or event protocol |
+
+## Standalone native Claude transcript adapter
+
+[`native_runtime_support/claude_transcript.py`](native_runtime_support/claude_transcript.py) converts native Claude `stream-json` records into readable text. It uses only the Python standard library. It imports neither Claude SDK, Temporal nor Agent Kit. You can inspect and run this one file without installing the support package. It does not render Agent Kit events or reproduce Claude Code's interactive terminal interface.
+
+Run this command from the support directory with Python 3.12 or later:
+
+```bash
+python3 native_runtime_support/claude_transcript.py < testdata/claude-native.jsonl
+```
+
+The input file is a synthetic mapping example. Its text is not a recorded model response. For a saved native capture, use:
+
+```bash
+python3 native_runtime_support/claude_transcript.py < native.jsonl > transcript.txt
+```
+
+After installation, `python -m native_runtime_support.claude_transcript` exposes the same stdin/stdout interface. Invalid JSON, a non-object record or a record without a native `type` exits nonzero with the line number. Agent Kit receipt envelopes are refused. Python exceptions for malformed known content also prevent a successful conversion.
+
+| Native input | Extraction and display |
+| --- | --- |
+| `assistant` or `user`: `message.content` string | Preserve the text and add a role label. |
+| Content block `text` | Preserve `text`, including whitespace and Unicode. Add a newline between separate blocks. |
+| Content block `thinking` | Preserve the supplied `thinking` text with a label. |
+| Content block `tool_use` or `server_tool_use` | Display the native tool name and ID. Format its actual `input` value as JSON. |
+| Content block `tool_result` | Display `tool_use_id`, error status and the original `content`, including nested text blocks. |
+| `result` | Display native status and `result` or `errors`. Retain repeated final text. This status does not prove owner success or cleanup. |
+| `stream_event` | Omit partial display events. Render text from the completed assistant message once. The raw capture retains partial records. If a run ends before a complete message, partial text is available only in the raw capture. |
+| Other content blocks or records | Display their JSON values. Do not silently drop unsupported content. |
+
+`render_message` owns the mapping. `record_message` writes and flushes the native JSON value and its rendered text to caller-owned streams. JSON values are preserved; native wire whitespace is not. CLI stderr and input protocol writes are outside this output reader. The file paths, permissions and process lifetime belong to the caller. I/O errors propagate. There is no cursor, duplicate suppression, terminal control emulation or new agent loop in this module. Captures can include prompts, tool arguments, file content and other workload data.
+
+The Agent Kit demo records messages in its existing `HarnessTransport.read_messages` loop before Agent Kit converts them. It yields each original record unchanged. Compose writes separate files per native launch under `jobs/<job-id>/native/`: `<launch-id>.jsonl` and `<launch-id>.txt`. Both files use mode 0600. In the host diagnostic path, the default root is `/tmp/agent-kit-native-output/jobs/`. The fixed demo does not use this capture adapter.
+
+Run the focused standard-library checks from this directory:
+
+```bash
+python3 -m unittest discover -s tests -p test_claude_transcript.py -v
+```
+
+## Optional Claude terminal observer
+
+The separate `claude_terminal` directory contains a passive observer for the Agent Kit demo. `transcript.py` owns native identity reconstruction. `display.py` owns presentation mappings and uses Rich for terminal cell wrapping. `__main__.py` owns the admitted HTTP reader, saved JSONL and curses terminal controls. It imports no harness SDK, Agent Kit or Claude execution client. It is separate from the installed runtime support package and the fixed demo's execution path.
+
+Install the optional observer from this directory:
+
+```bash
+uv venv --python 3.12 .terminal-venv
+uv pip install --python .terminal-venv/bin/python --require-hashes -r claude_terminal/requirements.txt
+PYTHONPATH=. .terminal-venv/bin/python -m claude_terminal --help
+PYTHONPATH=. .terminal-venv/bin/python -m unittest discover -s claude_terminal/tests -v
+```
+
+Keep `claude_terminal/`, its locked requirements and this environment on disk. The [Agent Kit README](../agent-kit-demo/README.md#optional-terminal-observation-prototype) supplies startup, both fixtures, attachment, reconnect, saved replay and safe shutdown commands. Source records arrive through a separate typed topic on the existing admitted Agent Kit Workflow Stream. This observer has no allocation or job control operation.
+
+The observer targets supplied content and a layout close to pinned Claude Code 2.1.301. It displays native text, exposed thinking, final JSON, concise tools and nested activity. Ctrl+O opens original details; P opens protocol records. Unknown versions report an error. Exact native chrome, animation and arbitrary future versions are not qualified. The plain adapter remains an independent diagnostic path.
 
 ## Existing tools and selection
 

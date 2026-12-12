@@ -23,10 +23,110 @@ def text_of(value: object) -> str:
     return ""
 
 
-def answer(body: dict) -> str | dict:
+def complex_answer(messages: list[dict], nested: bool) -> str | list[dict]:
+    """Select actual nested and concurrent tools for local terminal qualification."""
+    results = {block["tool_use_id"]: block for message in messages
+               if isinstance(message["content"], list) for block in message["content"]
+               if block.get("type") == "tool_result"}
+    if nested:
+        if "toolu_long" in results and "toolu_failure" in results:
+            return "Nested tool activity complete."
+        return [
+            {"type": "tool_use", "id": "toolu_long", "name": "Bash",
+             "input": {"command": "for n in $(seq 1 30); do printf 'nested line %s: original multiline output\\n' \"$n\"; sleep 0.08; done; sleep 2", "description": "Print original nested multiline output"}},
+            {"type": "tool_use", "id": "toolu_failure", "name": "Bash",
+             "input": {"command": "exit 7", "description": "Produce the expected synthetic tool failure"}},
+        ]
+    if "toolu_skill" not in results:
+        return [{"type": "tool_use", "id": "toolu_skill", "name": "Skill", "input": {"skill": "terminal-demo:terminal-flow"}}]
+    if "toolu_nested" in results and "toolu_artifact" in results and "toolu_parallel" in results:
+        return "Complex fixture complete."
+    if "toolu_artifact" in results and "toolu_parallel" in results:
+        return [{"type": "tool_use", "id": "toolu_nested", "name": "Agent", "input": {"subagent_type": "general-purpose", "run_in_background": False, "description": "Exercise nested native tools", "prompt": "NESTED_TERMINAL_PROBE: Run the requested local synthetic Bash tools, including the expected error. Return a short completion after both."}}]
+    return [
+        {"type": "tool_use", "id": "toolu_artifact", "name": "Bash", "input": {"command": "printf 'retained synthetic artifact\\n' > complex.txt; cat complex.txt", "description": "Write the retained synthetic artifact"}},
+        {"type": "tool_use", "id": "toolu_parallel", "name": "Bash", "input": {"command": "printf 'parent first\\nparent second\\n'", "description": "Print separate parent multiline output"}},
+    ]
+
+
+def showcase_answer(messages: list[dict], tools: list[dict]) -> tuple[str, str | list[dict]]:
+    """Select observable synthetic phases, refusing unexpected actual tool failures."""
+    text = '\n'.join(text_of(message['content']) for message in messages)
+    results = {block["tool_use_id"]: block for message in messages
+               if isinstance(message["content"], list) for block in message["content"]
+               if block.get("type") == "tool_result"}
+    for identity, result in results.items():
+        if result.get("is_error") and (identity != "showcase_bad_sku" or
+                "unknown synthetic SKU; valid SKUs: BOLT, PANEL, CABLE" not in text_of(result.get("content", ""))):
+            raise ValueError(f"unexpected showcase tool failure: {identity}")
+
+    def call(identity: str, name: str, **arguments: object) -> dict:
+        return {"type": "tool_use", "id": identity, "name": name, "input": arguments}
+
+    def catalog(suffix: str) -> str:
+        matches = [tool["name"] for tool in tools if tool["name"].endswith("__" + suffix) and "catalog" in tool["name"]]
+        if len(matches) != 1:
+            raise ValueError(f"expected one actual exposed catalog tool: {suffix}")
+        return matches[0]
+
+    helper = "python /job/files/plugin/scripts/report.py"
+
+    def observed_json(identity: str) -> object:
+        output = text_of(results[identity].get("content", ""))
+        decoder = json.JSONDecoder()
+        for index, char in enumerate(output):
+            if char in "[{":
+                try:
+                    value, _ = decoder.raw_decode(output[index:])
+                    return value
+                except ValueError:
+                    continue
+        raise ValueError(f"actual showcase tool output contains no JSON: {identity}")
+
+    if any(message["role"] == "user" and "SHOWCASE_READ_REPORT" in text_of(message["content"]).splitlines() for message in messages):
+        if "showcase_existing" not in results:
+            return "Second turn: read and verify the existing report without rewriting it.", [call("showcase_existing", "Bash", command=helper + " --verify", description="Verify retained report on the second turn")]
+        return "Second turn complete: the existing artifact was verified.", json.dumps(observed_json("showcase_existing"), sort_keys=True)
+    if "SHOWCASE_RECONCILE" not in text:
+        if "showcase_child_rows" not in results:
+            return "Nested Agent: inspect stock rows and prices with parallel native Bash tools.", [
+                call("showcase_child_rows", "Bash", command="python -c 'import csv,json; print(json.dumps(list(csv.DictReader(open(\"inventory.csv\")))), flush=True)'", description="Inspect actual synthetic stock rows"),
+                call("showcase_child_prices", "Bash", command="cat prices.json", description="Read actual synthetic price inputs")]
+        return "Nested Agent complete: stock rows and prices were read.", json.dumps({"rows": observed_json("showcase_child_rows"), "prices": observed_json("showcase_child_prices")}, sort_keys=True)
+    phases = [
+        ("showcase_skill", "Scripted local demonstration using synthetic data. Load the reconciliation skill.", [call("showcase_skill", "Skill", skill="showcase-demo:reconcile")]),
+        ("showcase_discover", "Discover workspace files and read the task instructions in parallel.", [call("showcase_discover", "Glob", pattern="*"), call("showcase_readme", "Read", file_path="/workspace/project/README.md")]),
+        ("showcase_input", "Read the actual CSV and initial plan in parallel.", [call("showcase_input", "Read", file_path="/workspace/project/inventory.csv"), call("showcase_plan", "Read", file_path="/workspace/project/plan.json")]),
+        ("showcase_bad_sku", "Call the local mock catalog with lowercase bolt to demonstrate its expected exact-match error.", None),
+        ("showcase_lookup", "Correct the rejected SKU to BOLT and calculate inventory value through local MCP tools.", None),
+        ("showcase_edit", "Edit the actual plan to store the corrected exact catalog SKU.", [call("showcase_edit", "Edit", file_path="/workspace/project/plan.json", old_string='"bolt"', new_string='"BOLT"')]),
+        ("showcase_agent", "Start a foreground nested Agent to inspect stock rows and prices.", [call("showcase_agent", "Agent", subagent_type="general-purpose", run_in_background=False, description="Inspect synthetic stock inputs", prompt="SHOWCASE_CHILD: inspect inventory.csv and prices.json with parallel native Bash tools; return their actual output.")]),
+        ("showcase_report", "Generate the report from actual files with the packaged calculation helper.", [call("showcase_report", "Bash", command=helper, description="Generate stock report with source hashes")]),
+        ("showcase_verified", "Recompute the report and source hashes, and read the generated artifact in parallel.", [call("showcase_verified", "Bash", command=helper + " --verify", description="Validate actual report arithmetic and source hashes"), call("showcase_artifact", "Read", file_path="/workspace/project/showcase-report.json")]),
+    ]
+    for identity, phase, calls in phases:
+        if identity not in results:
+            if identity == "showcase_bad_sku":
+                calls = [call(identity, catalog("lookup"), sku="bolt")]
+            elif identity == "showcase_lookup":
+                if not results["showcase_bad_sku"].get("is_error"):
+                    raise ValueError("expected lowercase catalog lookup to fail")
+                calls = [call(identity, catalog("lookup"), sku="BOLT"), call("showcase_value", catalog("inventory_value"))]
+            assert calls is not None
+            return phase, calls
+    return "First turn complete: the generated report was verified.", json.dumps(observed_json("showcase_verified"), sort_keys=True)
+
+
+def answer(body: dict) -> str | dict | list[dict]:
     """Follow admission, actual skill instructions and the actual helper result."""
     messages = body["messages"]
     all_text = '\n'.join(text_of(message['content']) for message in messages)
+    if "SHOWCASE_RECONCILE" in all_text or "SHOWCASE_CHILD" in all_text or "SHOWCASE_READ_REPORT" in all_text:
+        return showcase_answer(messages, body.get("tools", []))[1]
+    if "COMPLEX_TERMINAL" in all_text:
+        return complex_answer(messages, False)
+    if "NESTED_TERMINAL_PROBE" in all_text:
+        return complex_answer(messages, True)
     selected = [value for marker, value in SCENARIOS.items() if marker in all_text]
     if len(selected) != 1:
         raise ValueError('expected one synthetic scenario')
@@ -81,22 +181,31 @@ def answer(body: dict) -> str | dict:
             "input": {"skill": scenario['skill']}}
 
 
-def stream(value: str | dict, model: str) -> bytes:
+def stream(value: str | dict | list[dict], model: str, tool_only: bool = False) -> bytes:
     """Encode the scripted answer with the ordinary Anthropic event format."""
     events = [{"type": "message_start", "message": {
         "id": "msg_" + uuid.uuid4().hex, "type": "message", "model": model,
         "role": "assistant", "content": [], "usage": {"input_tokens": 1, "output_tokens": 0}}}]
-    if isinstance(value, dict):
-        block, delta, reason = {**value, "input": {}}, {"type": "input_json_delta", "partial_json": json.dumps(value["input"])}, "tool_use"
-    else:
-        block, delta, reason = {"type": "text", "text": ""}, {"type": "text_delta", "text": value}, "end_turn"
+    if not tool_only:
+        events.extend([
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Synthetic "}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "progress. "}},
+            {"type": "content_block_stop", "index": 0},
+        ])
+    values = value if isinstance(value, list) else [value]
+    reason = "end_turn"
+    for index, item in enumerate(values, start=0 if tool_only else 1):
+        if isinstance(item, dict):
+            block, delta, reason = {**item, "input": {}}, {"type": "input_json_delta", "partial_json": json.dumps(item["input"])}, "tool_use"
+        else:
+            block, delta = {"type": "text", "text": ""}, {"type": "text_delta", "text": item}
+        events.extend([
+            {"type": "content_block_start", "index": index, "content_block": block},
+            {"type": "content_block_delta", "index": index, "delta": delta},
+            {"type": "content_block_stop", "index": index},
+        ])
     events.extend([
-        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
-        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Synthetic progress. "}},
-        {"type": "content_block_stop", "index": 0},
-        {"type": "content_block_start", "index": 1, "content_block": block},
-        {"type": "content_block_delta", "index": 1, "delta": delta},
-        {"type": "content_block_stop", "index": 1},
         {"type": "message_delta", "delta": {"stop_reason": reason}, "usage": {"output_tokens": 1}},
         {"type": "message_stop"},
     ])
@@ -116,9 +225,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.path.split("?")[0] == "/v1/messages/count_tokens":
                 data, content_type = b'{"input_tokens":1}', "application/json"
             elif self.path.split("?")[0] == "/v1/messages":
-                value = answer(body)
+                showcase = any(marker in text_of(body.get("messages", [])) for marker in ("SHOWCASE_RECONCILE", "SHOWCASE_CHILD", "SHOWCASE_READ_REPORT"))
+                value = showcase_answer(body["messages"], body.get("tools", []))[1] if showcase else answer(body)
                 print(json.dumps({"answer": value}), flush=True)
-                data, content_type = stream(value, body.get("model", "claude")), "text/event-stream"
+                data, content_type = stream(value, body.get("model", "claude"), tool_only=showcase), "text/event-stream"
                 time.sleep(float(os.environ.get("SYNTHETIC_DELAY_SECONDS", "0")))
             else:
                 raise ValueError("unknown fixture endpoint")
@@ -126,7 +236,30 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            showcase = any(marker in text_of(body.get("messages", [])) for marker in ("SHOWCASE_RECONCILE", "SHOWCASE_CHILD", "SHOWCASE_READ_REPORT"))
+            if content_type == "text/event-stream" and showcase:
+                delay = float(os.environ.get("SHOWCASE_PHASE_SECONDS", "18"))
+                if not 0 <= delay <= 30:
+                    raise ValueError("showcase phase delay must be between zero and thirty seconds")
+                for frame in data.split(b"\n\n"):
+                    if frame:
+                        self.wfile.write(frame + b"\n\n")
+                        self.wfile.flush()
+                        if b'"type": "content_block_start"' in frame and b'"type": "tool_use"' in frame and b'"index": 0' in frame:
+                            time.sleep(delay)
+            slow = "COMPLEX_TERMINAL" in text_of(body.get("messages", [])) or "NESTED_TERMINAL_PROBE" in text_of(body.get("messages", []))
+            if content_type == "text/event-stream" and showcase:
+                pass
+            elif content_type == "text/event-stream" and slow:
+                for frame in data.split(b"\n\n"):
+                    if frame:
+                        self.wfile.write(frame + b"\n\n")
+                        self.wfile.flush()
+                        if b'"text": "Synthetic "' in frame:
+                            time.sleep(5)
+                        time.sleep(0.1)
+            else:
+                self.wfile.write(data)
         except Exception as error:
             print(json.dumps({"error": str(error)}), flush=True)
             self.send_error(422, str(error))

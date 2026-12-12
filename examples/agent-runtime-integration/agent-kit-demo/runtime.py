@@ -4,11 +4,12 @@ import os
 from pathlib import Path
 
 from temporalio.client import Client
-from temporal_agent_kit.ai_sdks.claude_agent_sdk import AgentKitConnectionHooks, ClaudeAgentSDKPlugin
+from temporal_agent_kit.ai_sdks.claude_agent_sdk import ClaudeAgentSDKPlugin
 from temporal_agent_kit.plugin import AgentKitPlugin
 from temporal_agent_kit.utils.large_payload import local_payload_storage
 
 from connector import HarnessConnector
+from native_observer import NativeObserverHooks
 
 
 def settings() -> tuple[str, Path]:
@@ -35,6 +36,6 @@ async def connect() -> Client:
     address, directory = settings()
     storage = local_payload_storage(base_dir=directory)
     return await Client.connect(address, plugins=[
-        ClaudeAgentSDKPlugin(connector=HarnessConnector(), connection_hooks=AgentKitConnectionHooks),
+        ClaudeAgentSDKPlugin(connector=HarnessConnector(), connection_hooks=NativeObserverHooks),
         AgentKitPlugin(large_payload_offload=storage),
     ])

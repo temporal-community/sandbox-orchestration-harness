@@ -1,0 +1,13 @@
+{
+  "workspace": "workspace",
+  "plugin": "plugin",
+  "skill": "terminal-demo:terminal-flow",
+  "prompts": ["COMPLEX_TERMINAL"],
+  "model": "claude-sonnet-4-6",
+  "tools": ["Skill", "Bash", "Agent"],
+  "allowed_tools": ["Skill", "Bash", "Agent"],
+  "artifacts": ["complex.txt"],
+  "runtime_env_file": "../runtime-env.json",
+  "max_turns": 12,
+  "timeout_seconds": 120
+}

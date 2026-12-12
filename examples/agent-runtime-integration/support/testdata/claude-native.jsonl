@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","session_id":"synthetic-session"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"I will invoke the supplied Skill."},{"type":"tool_use","id":"skill-1","name":"Skill","input":{"skill":"example:summary"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"skill-1","content":[{"type":"text","text":"The helper produced 3 rows.\n"}]}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"The helper produced 3 rows."}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"The helper produced 3 rows."}

@@ -9,12 +9,14 @@ import json
 import os
 from pathlib import Path
 import time
+from urllib.parse import parse_qs, urlsplit
 import uuid
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from temporalio.client import WorkflowExecutionStatus
+from temporalio.contrib.workflow_streams import WorkflowStreamClient
 from temporalio.service import RPCError, RPCStatusCode
 from temporal_agent_kit.utils.large_payload import local_payload_storage
 from temporal_agent_kit.web.app import create_agent_kit_app
@@ -23,8 +25,9 @@ from temporal_agent_kit.web.task_queue_status import describe_task_queue_workers
 import app as jobs
 from job import prepare
 from runtime import settings
+from native_observer import NATIVE_TOPIC, NativeRecord
 
-FIXTURES = {"orders": "Order summary", "lines": "Line count"}
+FIXTURES = {"orders": "Order summary", "lines": "Line count", "complex": "Terminal qualification", "showcase": "Four minute synthetic reconciliation"}
 ROOT = Path(__file__).resolve().parent
 
 
@@ -46,6 +49,7 @@ def create_app() -> FastAPI:
     upstream = create_agent_kit_app(static_dir="/opt/console", large_payload_offload=local_payload_storage(base_dir=payloads))
     admission = asyncio.Lock()
     draining = output / "draining"
+    browser_launches: dict[str, dict] = {}
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -123,7 +127,7 @@ def create_app() -> FastAPI:
 
     @application.get("/api/agents")
     async def agents():
-        """Offer only the two supplied synthetic configurations."""
+        """Offer only the supplied synthetic configurations."""
         ready = await readiness()
         worker = ready["workers"][1]
         return {"agents": [{"key": key, "workflow_type": key, "task_queue": "agent-kit-python",
@@ -135,7 +139,7 @@ def create_app() -> FastAPI:
     async def create(req: CreateSession):
         """Persist one fixture admission before starting or resuming its Go owner."""
         if req.agent_workflow_type not in FIXTURES or req.data:
-            raise HTTPException(422, "select orders or lines without arbitrary init data")
+            raise HTTPException(422, "select orders, lines or complex without arbitrary init data")
         async with admission:
             if draining.exists():
                 raise HTTPException(409, "deployment is draining; admission is disabled")
@@ -179,6 +183,57 @@ def create_app() -> FastAPI:
         """Expose artifact-checked owner output separately from stream state."""
         return await jobs.inspect(await resolve(directory(session_id)))
 
+    @application.get("/demo/browser-ready/{session_id}")
+    async def browser_ready(session_id: str, launch_id: uuid.UUID):
+        """Report fresh stock browser activity for this admitted session and launch.
+
+        A successful SSE response proves stream attachment. A closed session's
+        JavaScript status request proves page execution, not historical replay.
+        Observations expire and never control a job or alter native records.
+        """
+        await resolve(directory(session_id))
+        row = browser_launches.get(str(launch_id), {})
+        ready = bool(row.get("session_id") == session_id and row.get("mode")
+                     and row.get("expires_at", 0) > time.monotonic())
+        return {"session_id": session_id, "launch_id": str(launch_id), "ready": ready,
+                "run_id": row.get("run_id") if ready else None,
+                "mode": row.get("mode") if ready else None}
+
+    @application.get("/demo/native/{session_id}")
+    async def native_records(session_id: str, from_offset: int = Query(default=0, ge=0)):
+        """Replay and follow original records from this admitted agent's exact run.
+
+        Offsets belong to the Workflow Stream's global log, not a display index
+        or the stock AgentClient root cursor. An observer disconnect has no owner
+        control effect. Errors end with an explicit incomplete record.
+        """
+        state = await resolve(directory(session_id))
+        client = upstream.state.temporal
+        handle = client.get_workflow_handle(state.agent_workflow_id, run_id=state.agent_run_id)
+        try:
+            description = await handle.describe()
+        except RPCError as error:
+            if error.status == RPCStatusCode.NOT_FOUND:
+                raise HTTPException(503, "native workflow is not ready; retry this admitted session",
+                                    headers={"Retry-After": "1"}) from error
+            raise
+        run_id = description.run_id
+        if run_id is None:
+            raise HTTPException(503, "agent run identity is unresolved")
+        stream = WorkflowStreamClient(client.get_workflow_handle(session_id, run_id=run_id), client=client)
+
+        async def records():
+            try:
+                async for item in stream.subscribe(NATIVE_TOPIC, from_offset=from_offset, result_type=NativeRecord):
+                    if item.data.workflow_id != session_id or item.data.run_id != run_id:
+                        raise ValueError("native record belongs to another Workflow run")
+                    yield json.dumps({"offset": item.offset, "record": asdict(item.data)}, ensure_ascii=False) + "\n"
+                yield json.dumps({"state": "source-ended", "workflow_id": session_id, "run_id": run_id}) + "\n"
+            except (RPCError, OSError, ValueError, TimeoutError) as error:
+                yield json.dumps({"state": "incomplete", "error": str(error)}) + "\n"
+
+        return StreamingResponse(records(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
+
     async def settle(path: Path) -> dict:
         """Request owner cancellation and wait for its checked cleanup, retaining failures."""
         state = await resolve(path)
@@ -216,7 +271,7 @@ def create_app() -> FastAPI:
 
     @application.middleware("http")
     async def membership(request: Request, call_next):
-        """Restrict inherited upstream controls to admitted children; disable arbitrary chat."""
+        """Restrict controls and observe fresh stock browser requests without UI changes."""
         path = request.url.path
         if path in ("/api/chat", "/api/messages", "/api/agents") and request.method != "GET":
             return JSONResponse({"detail": "use fixture session creation; arbitrary chat and registration are disabled"}, status_code=405)
@@ -231,7 +286,51 @@ def create_app() -> FastAPI:
                 await resolve(directory((await request.json()).get("session_id", "")))
         except HTTPException as error:
             return JSONResponse({"detail": error.detail}, status_code=error.status_code)
-        return await call_next(request)
+        page_launch = None
+        if request.method == "GET" and path == "/" and "demo_launch" in request.query_params:
+            try:
+                page_launch = str(uuid.UUID(request.query_params["demo_launch"]))
+                child = request.query_params.get("s", "")
+                await resolve(directory(child))
+            except (ValueError, HTTPException):
+                return JSONResponse({"detail": "invalid browser launch or admitted session"}, status_code=400)
+            now = time.monotonic()
+            for expired in list(browser_launches):
+                if browser_launches[expired]["expires_at"] <= now:
+                    del browser_launches[expired]
+            browser_launches[page_launch] = {"session_id": child, "expires_at": now + 180,
+                                             "page_served": False, "mode": None, "run_id": None}
+        response = await call_next(request)
+        if page_launch is not None:
+            response.headers["Referrer-Policy"] = "same-origin"
+            browser_launches[page_launch]["page_served"] = (
+                response.status_code == 200 and response.headers.get("content-type", "").startswith("text/html"))
+        if request.method == "GET" and response.status_code == 200:
+            try:
+                referrer = urlsplit(request.headers.get("referer", ""))
+                if (referrer.scheme, referrer.netloc) != (request.url.scheme, request.url.netloc):
+                    return response
+                params = parse_qs(referrer.query)
+                token = str(uuid.UUID(params.get("demo_launch", [""])[0]))
+                child = params.get("s", [""])[0]
+                row = browser_launches.get(token)
+                if (row is None or row["session_id"] != child or not row["page_served"]
+                        or row["expires_at"] <= time.monotonic()):
+                    return response
+                if (path == "/api/attach" and request.query_params.get("session_id") == child
+                        and response.headers.get("content-type", "").startswith("text/event-stream")):
+                    state = await resolve(directory(child))
+                    handle = upstream.state.temporal.get_workflow_handle(child, run_id=state.agent_run_id or None)
+                    description = await handle.describe()
+                    if description.run_id:
+                        row.update(mode="stream-attached", run_id=description.run_id)
+                elif path == "/api/workflow-status/" + child and row["mode"] is None:
+                    actual = await session(directory(child))
+                    if actual["execution_status"] in ("COMPLETED", "FAILED", "CANCELED", "TERMINATED", "TIMED_OUT"):
+                        row.update(mode="closed-page-observed", run_id=actual["agent_run_id"])
+            except (ValueError, HTTPException, RPCError):
+                pass
+        return response
 
     application.mount("/", upstream)
     return application

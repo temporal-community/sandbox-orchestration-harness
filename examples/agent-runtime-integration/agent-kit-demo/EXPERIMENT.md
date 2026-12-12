@@ -6,7 +6,139 @@ This report describes the synthetic local Docker experiment in this directory. I
 
 The demo also supplies separate Compose services for Temporal development, the Go lifecycle Worker, Python Agent Kit Worker, API/console and synthetic model. Native jobs remain dynamically owned by `RunSkill`. `console.py` wraps the pinned FastAPI application and serves the unmodified source-built Agent Kit console. Its application routes preserve owner admission, child membership and owner-aware status/close; upstream routes provide native stream attachment and rendering. The factory has no session callback, and default session discovery excludes children. The existing `AgentApi` frontend injection point is compatible but requires a separate frontend entry; ordinary application route composition avoids that extra build integration.
 
-The [README](README.md#start-the-compose-console) owns runnable build, browser, fixture, diagnostic and safe shutdown commands. Deployment evidence remains in the caller-selected output directory, with fresh project/network/job identities. The exact service and native image identities, locks, Go binary and Compose digest are recorded by preparation. Existing runtime pins, shared support, fixed demo runtime code and SDK sources remain unchanged. The host commands remain diagnostic paths. The [evidence checklist](EVIDENCE.md) separates the current local proof from historical hosted results.
+The [README](README.md#start-the-full-demo) owns runnable build, browser, fixture, diagnostic and safe shutdown commands. Deployment evidence remains in the caller-selected output directory, with fresh project/network/job identities. The exact service and native image identities, locks, Go binary and Compose digest are recorded by preparation. Existing runtime pins, fixed demo runtime code and SDK sources remain unchanged. Shared support contains the custom native capture described below. The host commands remain diagnostic paths. The [evidence checklist](EVIDENCE.md) separates the current local proof from historical hosted results.
+
+## Upstream capabilities and custom integration
+
+The host launcher `stack.py demo` uses this application's existing admission API once, opens the stock console at the admitted child session URL, and runs the existing native terminal observer in the invoking terminal. It waits for a native initialization record and a fresh nonce-correlated stock browser request bound to the same child run. Existing HTTP middleware observes the successful stock SSE attachment without changing the console source. Closed jobs use a separately labeled stock JavaScript status request, not a live stream or uncached historical replay claim. The page uses a same-origin referrer policy to carry the launch identifier; missing or stripped correlation causes an explicit timeout. Observations expire and never control execution. The native endpoint converts a not-yet-created child into retryable HTTP 503. The launcher does not infer readiness from owner admission, start another Claude process, or acquire compute ownership. Its receipt, browser subprocess log and capture remain under the selected deployment output. Browser stream establishment does not prove rendered pixels.
+
+The separate [architecture observer](architecture/README.md) reuses Svelte Flow, the graph library family used by the pinned console. This application supplies its Docker GET collector, identity correlation, event projection, recording/replay and role layout. The full `architecture/demo.py` entry starts this observer and its page before it delegates to the core launcher for supporting services and the same job's console/terminal views. The observer runs on the host and leaves the upstream console unchanged. Docker snapshots/events establish resource and network state. Original native records establish application activity. Owner outcomes establish accepted artifacts and cleanup. Configured routes remain distinct from observed transport activity; this view is not packet capture or a new execution owner.
+
+The harness owns compute. The native integration owns communication and turn recovery. Agent Kit owns typed operations and standard events. This application owns admission, artifact acceptance, original-record publication and the decision that cleanup is proven.
+
+### Service and container architecture
+
+This diagram applies only to the Agent Kit experiment. Each service box is a separate Compose container. The Go owner creates each native job container dynamically; Compose does not directly manage its lifetime. Only the two Workers receive the host Docker socket.
+
+```mermaid
+flowchart TB
+    Browser["Host browser<br/>Pinned upstream console"]
+    Observer["Host terminal observer<br/>Read only HTTP client"]
+    HostCLI["Host diagnostic commands"]
+    subgraph Services["Compose supporting services"]
+        API["API and console container<br/>Admission, membership, outcome"]
+        Go["Go Worker container<br/>RunSkill compute owner"]
+        Py["Python Worker container<br/>Agent Kit and transport Activities"]
+        Temporal["Temporal container<br/>Workflow history and streams"]
+        Model["Synthetic model container<br/>Scripted local responses"]
+        Client["Optional diagnostic client container"]
+    end
+    subgraph Jobs["Dynamic native containers, internal model network"]
+        Native["One job container per admitted job<br/>Claude CLI, Skill files, helpers"]
+    end
+    Socket["Host Docker socket"]
+    Disk["Host backed deployment storage<br/>Packages, workspace, native home,<br/>launch archives, payloads, Temporal data"]
+    Browser <-->|"Loopback HTTP, mapped events"| API
+    Observer <-->|"Same API port, original-record replay"| API
+    HostCLI --> API
+    Client --> API
+    API -->|"Start existing RunSkill owner"| Temporal
+    Go <-->|"Go task queue and owner history"| Temporal
+    Py <-->|"Agent and private connection queues, streams"| Temporal
+    API <-->|"Admitted session attachment and outcome"| Temporal
+    Go -->|"Allocate, inspect, validate, delete"| Socket
+    Py -->|"Admitted exec, native stop observation"| Socket
+    Socket --> Native
+    Py <-->|"SDK structured input and output via docker exec"| Native
+    Native <-->|"Anthropic protocol, no inference"| Model
+    Go --> Disk
+    Py --> Disk
+    Native <-->|"Job specific workspace and native home mounts"| Disk
+    Temporal --> Disk
+```
+
+Control and data have different owners. Browser creation enters the existing Go owner before native execution starts. The Python Worker drives the SDK connection to that admitted container. Response and tool records return through Agent Kit and the supplemental topic described below. Artifacts return through the Go owner's validation path. A displayed native result does not establish artifact acceptance, process stop or container deletion. Storage is local to this deployment; the diagram does not imply replicated backup or confidentiality from the host.
+
+This table identifies the supplied components and the application code that connects them. **Custom** means code supplied by this example or its shared support package, not a capability supplied by upstream Agent Kit or `ai-integrations`. Reusing an upstream interface does not make the application behavior an upstream guarantee. The pinned versions and source identities appear under [Pins and limits](#pins-and-limits).
+
+| Capability | Upstream component reused | Custom code and responsibility | Execution or storage location | Proven behavior and recovery limit |
+| --- | --- | --- | --- | --- |
+| Native Claude execution | Claude Agent SDK 0.2.168 and bundled CLI 2.1.301 | [Native handler](native_workflow.py) supplies the admitted Skill, prompts, tool options and limits. | CLI, Skill and helper execute inside the dynamic Docker job container. | Synthetic tests execute the real CLI and helpers. Model responses are scripted; no real inference narration is proven. |
+| Native protocol connection | `temporalio-claude-agent-sdk==0.0.4` supplies `Connector`, `SubprocessConnector` and transport Activities; Claude SDK supplies `Transport`. | [HarnessConnector and HarnessTransport](connector.py) validate the job binding, attach through `docker exec -i`, delegate protocol I/O and require native stop proof. | Python Worker is outside the job; Docker exec carries protocol input/output to the CLI inside it. | The existing SDK transport is reused. The Docker binding and exact-resource checks are custom. This is structured native output, not a recording of the interactive terminal screen. |
+| Compute allocation and deletion | The repository's harness SDK supplies provider/compute APIs; Docker supplies local containers. | [Go owner](workflow.go) orders allocation, typed child execution, artifact checks, native stop and checked deletion. | Go Worker controls the dynamic job through the host Docker socket. | Owner success requires the checks. Worker or infrastructure loss can leave cleanup pending; deletion alone is not native stop proof. |
+| Job and package admission | Native CLI supports plugin/Skill files. | [Job preparation](job.py), connector and shared runtime support bind package, job, resource and launch identities and check staged bytes. | Prepared package and workspace use host-backed deployment storage mounted where needed. | Local fixtures prove admitted files reach the selected runtime. These checks do not prove hostile-code confinement or confidentiality from the host. |
+| Supporting service packaging | Docker Engine and Compose supply container/network/mount primitives. | [Compose configuration](compose.yaml) and [stack lifecycle](stack.py) package Temporal, Workers, API, model and diagnostic client with readiness and drain behavior. | Separate supporting containers; native jobs are created dynamically by the Go owner. | Local synthetic stack is qualified. Compose is confined to this demo. Safe shutdown retains output; a bare Compose stop does not prove job cleanup. |
+| Browser console | Pinned, unmodified upstream Agent Kit console and FastAPI application factory. | [Application routes](console.py) implement fixture admission, Go owner creation, child-session membership, owner outcome and settled cancellation. | Browser on host; API/console in its supporting container. | The default upstream registry excludes child workflows and starts agents directly. Custom application routes preserve this demo's owner contract. The console is not a custom fork. |
+| Published agent events | `AgentKitConnectionHooks`, `AgentClient.attach` and upstream stream rendering. | [Native handler](native_workflow.py) connects hooks; [consumer](app.py) saves attributed event receipts and its cursor. | Hooks publish through the Python Worker and Temporal; API serves the browser stream. | Text and Skill/tool activity are observed before completion. These are mapped Agent Kit events, not a complete copy of every native protocol record. |
+| Agent Kit consumer reconnect | Upstream attachment accepts the supported root resume cursor. | [Consumer state](app.py) retains consumer/job identity, receipts and cursor; application routes reconnect the admitted child. | Temporal retains execution/stream data; the output directory holds CLI receipt/state files. | Reattachment does not require a new job. Receipts can repeat; a scalar root cursor can omit nested detail and does not detect every gap. |
+| Native raw output archive | SDK transport exposes decoded native records. It does not supply this example's archive. | **Custom:** [HarnessTransport.read_messages](connector.py) calls [record_message](../support/native_runtime_support/claude_transcript.py), writes JSONL and text, flushes them, then yields the original record. | Python Worker writes `jobs/<job-id>/native/<launch-id>.jsonl` and `.txt` under the host-backed deployment output directory. These files are outside the disposable CLI container. | Saved files survive job-container deletion and can be replayed if storage remains. No transactional cursor, deduplication, gap detection, `fsync` guarantee or complete host-loss recovery is supplied. A retry can append repeated records. |
+| Plain native transcript formatting | Python standard library only. | **Custom:** [claude_transcript.py](../support/native_runtime_support/claude_transcript.py) extracts completed native text/tool content and labels other records. | Runs in the Python Worker during capture or as a standalone local command. | Actual order and line captures render to the same bytes as the Worker text files. Partial events remain in raw JSONL; the plain text waits for completed messages. CLI stderr and terminal rendering are not captured. |
+| Native message observation | `ConnectionHooks.on_message(message, query_context)` receives parsed native output before Workflow delivery. | **Custom:** `NativeObserverHooks` composes stock mapping and publishes original output/context JSON with connection sequence and Workflow/run identity. | Python Worker publishes `native_claude_records_v1` on the admitted agent's existing Workflow Stream. | Local orders disconnected consumption matches full replay. Hook failure propagates. Stdout bytes discarded by the SDK parser are unavailable. |
+| Visible explanations and thinking | Agent Kit maps native `text_delta` to `ReplyDelta` and `thinking_delta` to `ThoughtSummaryDelta`. | The browser uses stock mapping. The terminal reconstructs original supplied text/thinking and keeps protocol metadata separate. | Existing Agent Kit stream, original-record topic and local native capture. | The scripted endpoint supplies `Synthetic progress.` and fixture results, with no real thinking text. The phrase appears in native records. Synthetic unit inputs cover exposed thinking mapping only. No real model narration is proven. |
+| Claude Code terminal emulation | Python curses supplies layout and keys; Rich supplies terminal cell wrapping. The native SDK exports structured records, not its interactive screen. | **Custom:** optional `support/claude_terminal` reconstructs native blocks and renders supplied conversation text, nested activity, errors, collapsible details and dim JSON. | Outside host terminal reads the admitted HTTP extension and retains observation JSONL. No second execution runner is started. | Local content and reconnect checks cover both ordinary fixtures and nested native Agent activity. Actual terminal snapshots supply visual comparison. Exact native rendering, all future versions and full child Workflow replay are not guaranteed. |
+| Native session recovery | Claude CLI session facilities and the existing Temporal integration participate in turn recovery. | [Job preparation](job.py) retains the native home/workspace; the application binds recovery to retained compute/session identity. | Host-backed `jobs/<job-id>/workspace/`, including native home/session files, is mounted into the job runtime. It is separate from the Worker's `native/` archive. | Interrupted-turn tests recover on retained compute/session storage. An interrupted turn and its tools/hooks can repeat. The viewer JSONL is not used as the CLI's execution checkpoint. General replacement-host recovery is not proven. |
+| Workflow recovery | Temporal supplies durable Workflow history, Activity execution and replay. | [Go owner](workflow.go) and [native handler](native_workflow.py) define application sequencing and failure policy. | Temporal service persists development data under the deployment's `temporal/` directory. | Workflow durability does not make every local file write transactional. Host/disk loss, service backup/restore and distributed transcript recovery are outside this qualification. |
+| Artifact validation | Harness/provider APIs expose the owned resource; files are produced by native tools. | [Go collection boundary](workflow.go) and shared support check declared paths, file kinds, bounds and digests before owner success. | Artifacts remain in the host-backed job workspace; the owner returns bounded metadata. | Both fixtures have validated artifacts and checked job deletion. A native result, quiet stream or viewer completion is not sufficient proof of owner success. |
+| Complete durable native transcript service | No such component is selected or qualified in this example. | **Not implemented:** durable native subscription identity, transactional checkpoints, loss detection, deduplication and host-independent archival/recovery. | No service or replicated store is supplied for this purpose. | The local capture and Agent Kit root stream must not be described as this capability. Its absence does not by itself establish an upstream transport defect. |
+
+Three records serve different purposes: Claude session files support native execution recovery; the custom JSONL archive supports inspection and display; Temporal history and Agent Kit streams support their own execution and event-replay contracts. No shared cursor or transaction binds all three. Keep the selected deployment output directory to retain the local files. See [Native Claude output in a terminal](README.md#native-claude-output-in-a-terminal) for replay commands and [EVIDENCE.md](EVIDENCE.md) for the tests that support each claim.
+
+## Claude terminal emulation boundary
+
+The required terminal view observes the same Claude Code execution that Agent Kit already drives. The Go owner retains allocation and deletion. The native CLI and tools remain inside its sandbox. `AgentKitClaudeSDKClient`, transport Activities and the Connector retain control of execution. A terminal observer must not start another agent, resume a second interactive execution, replace the SDK channel with a pseudoterminal, or acquire job lifecycle authority.
+
+The pinned integration exposes two different hook interfaces. Workflow `TransportHooks` has five callbacks. Each receives the reserved private Task Queue string, not the native message. Activity `ConnectionHooks.on_message(message, query_context)` receives the native output dictionary and query context before Workflow delivery. The observer uses this Activity boundary and then calls the stock Agent Kit mapper. The [integration change](https://github.com/temporalio/ai-integrations/pull/759) and [Agent Kit adoption](https://github.com/temporal-community/temporal-agent-kit/pull/360) describe this division. Five hooks does not mean five listeners, services or connections.
+
+| Workflow TransportHook | Current use | Responsibility and limit |
+| --- | --- | --- |
+| `before_connect` | No application callback | The Go owner and admission code prepare compute and files instead. |
+| `before_write` | No application callback | SDK input transport remains unchanged. |
+| `on_message` | Active upstream Agent Kit callback | Agent Kit restores its current message identity from stream context. This callback does not receive the output dictionary. |
+| `after_turn` | No application callback | This demo does not install a turn snapshot or upload callback. |
+| `after_close` | No application callback | Owner cleanup does not depend on a hook that cannot run after private Worker loss. |
+
+Thus, one of the five Workflow hooks is active through upstream composition and zero custom Workflow callbacks are configured. The custom `NativeObserverHooks.on_message` is a separate Activity hook, installed per connection by [runtime.py](runtime.py). It publishes original output and opaque query context, waits for a bounded stream flush, and calls `super().on_message` to preserve standard events. Native Claude tool hooks and `include_hook_events` are a third mechanism. They are not these five callbacks. The pinned [Agent Kit client](https://github.com/temporal-community/temporal-agent-kit/blob/42b79415fe9823ec387ca013af94a9fa0517e37a/python/temporal_agent_kit/ai_sdks/claude_agent_sdk/_agent_kit_client.py#L261) installs the Workflow callback; [native_observer.py](native_observer.py) owns custom observation.
+
+The supplied observation path is:
+
+```mermaid
+flowchart LR
+    CLI["Dynamic job container<br/>Existing Claude Code process"]
+    SDK["Python Worker container<br/>Connector and transport Activities"]
+    Hook["ConnectionHooks.on_message<br/>Original record and query context"]
+    Events["Existing Agent Kit publication<br/>Mapped text, thinking and tools"]
+    Console["Existing upstream browser console"]
+    Supplement["Existing Workflow Stream<br/>native_claude_records_v1 topic"]
+    API["Console application route<br/>Admitted session and exact run"]
+    Terminal["Outside terminal observer<br/>Original content and collapsible details"]
+    Archive["Existing local native JSONL<br/>Host-backed diagnostic capture"]
+    CLI -->|"Structured native output"| SDK
+    SDK --> Hook
+    SDK --> Archive
+    Hook --> Events
+    Events --> Console
+    Hook --> Supplement
+    Supplement -->|"Typed replay and live subscription"| API
+    API -->|"Original record envelopes over HTTP"| Terminal
+```
+
+The supplement uses public `WorkflowStreamClient.from_within_activity`, typed `topic`, `flush` and `subscribe` APIs from the installed Temporal SDK. It shares the existing Workflow Stream with Agent Kit and does not extend the closed `AgentStreamItem` union. Stock `AgentClient.attach` reads only mapped turn events, not this supplement. The application route checks admission and binds the exact agent run before subscription. Original sent prompts are distinct input records from the Workflow. Output records come from the connection hook. Native session/parent IDs remain in the original payload. Launch identity stays in the transport archive; UUID and original JSON correlation can bind an observation to it. Query context does not supply launch identity.
+
+The stock Agent Kit mapping is selective. Its native assistant tool-request handler explicitly skips records with a `parent_tool_use_id`. Its text, thinking and tool events are useful but do not preserve every native record or all terminal presentation state. Native Claude subagent records and Agent Kit child Workflow streams are distinct sources of hierarchy. The terminal must retain their identities rather than assume one maps directly to the other.
+
+`AgentClient.attach` replays and follows the existing session. Its scalar root resume offset can omit child detail during a child turn; upstream recommends replay from zero for every child event. The supplement has a separate cursor in the shared global log. Offsets can skip stock events and are not display indices. Per-connection sequences detect missing observations within an observed connection. The observer reconstructs saved JSONL before live attachment. This does not qualify complete Agent Kit child Workflow replay, truncation before the first retained connection, host replacement or unlimited retention. Experimental Workflow Streams requires retained history and an available query Worker after completion.
+
+The handler enables public `forward_subagent_text` and `include_hook_events`. The former forwards native child text/thinking as well as tool records. Agent Kit already forces partial messages and defaults unspecified thinking to summarized adaptive thinking. The pinned subprocess parser can discard malformed final stdout JSON with only a debug log. The supplement cannot diagnose that lower-layer loss. CLI stderr is also outside this capture.
+
+The presentation target is the supplied content in a layout close to the actual pinned Claude Code terminal. Supplied assistant text, exposed thinking, Skill/tool results, final JSON and errors retain their content. No application narration or adapter headings belong in the conversation. Collapse and dim styling do not discard source data. The model name and CLI version come from native initialization; the viewer formats the model identifier for display. The fixtures request Sonnet 4.6 but use a scripted endpoint. They cannot prove real model narration. Exact chrome, animation, spacing and compatibility with arbitrary future CLI versions are not qualified.
+
+### Prior art
+
+| Candidate | Maturity and fit | Disposition |
+| --- | --- | --- |
+| [Pinned integration hooks](https://github.com/temporalio/ai-integrations/tree/5f920742c9f4055f965bee97b356ba08a0388c0f/python/claude_agent_sdk) and [Agent Kit connection hooks](https://github.com/temporal-community/temporal-agent-kit/blob/42b79415fe9823ec387ca013af94a9fa0517e37a/python/temporal_agent_kit/ai_sdks/claude_agent_sdk/_agent_kit_connection_hooks.py) | Existing experimental APIs in the installed source composition. They observe native records and publish standard events. | Reuse execution, observation and supported delivery. Verify a supplement for omitted native detail. Do not fork upstream. |
+| [Native Claude SDK transport](https://github.com/anthropics/claude-agent-sdk-python) and bundled CLI | Installed SDK 0.2.168 runs CLI 2.1.301 in structured mode. Actual local terminal output supplies a presentation reference. | Retain execution and compare the required renderer with the actual terminal. Interactive attach/resume is not a proven passive observer of the running SDK connection. |
+| [Loupe](https://github.com/marktoda/loupe) and [claude-replay](https://github.com/tanghong123/claude-replay) | Source and README review only; no version, license or runtime qualification is recorded for adoption. Each supplies a separate transcript presentation. | Reference possible rendering and replay techniques. Neither is accepted as an exact renderer for the pinned CLI. Do not install or run unreviewed code. |
 
 ## Verified source and evidence
 
@@ -122,4 +254,4 @@ The [event and consumer contract](README.md#event-and-consumer-contract) owns re
 
 This is trusted local execution. The host SDK and Workflow processing can see content. Local payload storage is single-host storage, with no automatic garbage collection. Runtime credentials can be available to native code. The experiment does not prove hostile-code confinement, confidentiality from the host operator, overall security superiority, distributed recovery or confidential deployment.
 
-Native execution, subprocess transport, hooks and Agent Kit streams already exist upstream. The [parent guide](../README.md) explains the integration contribution: one harness compute owner, admitted resource/package/job/process/artifact identity, separate native-stop and deletion proof, and outside consumer supervision. Shared runtime extraction, other coding agents, real model calls and hosted-provider qualification are separate work.
+Native execution, subprocess transport, hooks and Agent Kit streams already exist upstream. The [parent guide](../README.md) explains the integration contribution: one harness compute owner, admitted resource/package/job/process/artifact identity, separate native-stop and deletion proof, and outside consumer supervision. The custom archive has the narrower guarantees in the ownership table. The passive terminal observer adds content reconstruction and presentation through existing connections. Additional coding-agent execution, real model calls and hosted-provider qualification are separate work.

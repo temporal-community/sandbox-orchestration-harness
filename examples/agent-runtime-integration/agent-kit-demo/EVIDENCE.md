@@ -6,7 +6,7 @@ This demo uses the pinned upstream Agent Kit browser console to start native Ski
 
 The order fixture produces `rows=3`, `total=14`, `books=3` and `tools=11`. The line fixture produces `nonempty_lines=3` and `last_line="third line"`. The browser shows streamed native text and Skill/Bash activity while the job runs. Expand the tool result in Logs to read the actual helper output.
 
-The synthetic model emits `Synthetic progress.` and placeholder usage counts. Native tools, files, validation and cleanup are real. The stock chat pane replaces streamed text with final typed output; it does not keep a continuous complete transcript.
+The ordinary order and line fixtures emit `Synthetic progress.` and placeholder usage counts. The opt-in reconciliation suite emits tool calls without intermediate narration and returns actual computed results. All model responses are scripted without inference. Native tools, files, validation and cleanup are real. The stock chat pane replaces streamed text with final typed output; it does not keep a continuous complete transcript.
 
 Use the [README](README.md) for prerequisites and run commands, [EXPERIMENT.md](EXPERIMENT.md) for container roles and data flow, and the [master checklist](../EVIDENCE.md) to compare demos.
 
@@ -97,11 +97,56 @@ The check IDs and claim text match the master exactly. Fixture names, test count
 
 The following observations support this demo's checked items. They do not change the invariant claim text or provide proof for another demo. Original browser captures and full local reports remain in the local verification archive; they are not public downloads in this checkout.
 
+### Native transcript adapter qualification
+
+The concurrent `stack.py demo` launcher waits for native initialization and fresh stock browser activity on the same child run before opening the terminal. Active jobs require observed SSE attachment; closed jobs use separately labeled JavaScript page status observation. A browser opener return value alone is insufficient. Focused checks cover native startup, wrong identities, missing or foreign browser observations, bounded waits, opener logging and reconnect without admission. See the [README launcher commands](README.md#build-and-start) for reproduction. Browser dispatch and terminal source closure do not replace the separate owner artifact and deletion checks.
+
+The opt-in four minute reconciliation suite uses actual native Skill, Glob, Read, Edit, Agent and Bash tools plus the packaged local MCP catalog. Local execution retains the lowercase lookup error, corrected exact SKU lookup, independent inventory calculation, file edit, nested inspection, report generation and a fresh second-turn verification of the existing report. The final native execution takes approximately four minutes and ten seconds; admission and checked owner completion add a few seconds. Its report contains 16,200 cents and input/plan hashes. The final source emits no intermediate assistant narration; its assistant text contains computed JSON results only. A retained same-transport observer disconnect/reconnect on the preceding run remains separate evidence, with its source reuse basis and exact identities in the local suite report. The [suite run command](README.md#four-minute-reconciliation-suite) uses the same owner and safe shutdown.
+
+The optional curses observer reconstructs original native records from a separate typed topic on the admitted Agent Kit Workflow Stream. Current local orders and lines journeys each retain 97 input/output records. The complex journey retains 103. Disconnect during text output, or during native nested Agent output, reconnect from the saved global offset, and replay from zero produce identical records. Source final text and reconstructed final text match. The complex fixture executes parallel tools, preserves all 30 child output lines, shows an actual exit-code-7 result as an error, and completes its nested activity before the parent result. A separate cancellation case retains ten records with an unfinished native text block, a failed owner and checked job-container absence. An earlier timing test finishes its block before stop and remains a failed interruption proof.
+
+Actual terminal windows are captured automatically in collapsed, expanded and protocol states. The comparison uses the supplied accepted native screenshot and fresh actual CLI reference runs at 100 columns and 60 rows. These are application window captures, not rendered HTML or screenshots of unrelated agents. The required target is the same supplied content with close presentation. Native chrome, transient animation and precise spacing can differ. These observations do not change the invariant master checklist text or qualify another demo.
+
+| Terminal obligation | Executed proof and reproduction |
+| --- | --- |
+| Existing execution and both Skills | Submit the two README fixtures through the Go owner. Attach the observer while each runs. Keep raw launch JSONL, observer JSONL, session/job identities, owner outcome and exact-container absence. Compare original output records canonically with the launch archive; compare native final text with reconstructed blocks. |
+| Content and presentation | Run the optional ten-test terminal suite below. Retain actual collapsed, expanded and protocol window captures, native CLI reference captures at equal dimensions, and a comparison of supplied text, tools, JSON and errors. Open Ctrl+O and P to inspect original values. |
+| Complex activity and interruption | Submit `{"agent_workflow_type":"complex"}` to `/api/sessions`. Observe nested Agent output and exit code 7. Disconnect during nested output and reconnect. In a separate job, stop through the admitted session close API after the first partial delta; retain the incomplete reply and owner cleanup outcome. |
+| Replay and independence | Reopen the same capture and session, then compare its record sequence with replay from offset zero. Exiting the observer must not cancel the owner. Inspect the owner independently. |
+| Browser and diagnostics | Use the pinned upstream console to create both ordinary fixtures, inspect live Skill/Bash and result output, and check the Go owner artifacts. Run the Compose probe for root reconnect, cancellation and cleanup. Plain host transcript commands remain available. |
+
+From `support/`, run the optional unit and type checks after the README installation:
+
+```bash
+PYTHONPATH=. .terminal-venv/bin/python -m unittest discover -s claude_terminal/tests -v
+../agent-kit-demo/.venv/bin/pyright --pythonpath .terminal-venv/bin/python claude_terminal
+```
+
+From `agent-kit-demo/`, run the publication, archive and fixture checks:
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p 'test_native_*.py' -v
+.venv/bin/python -m unittest discover -s tests -p test_terminal_model.py -v
+.venv/bin/python -m unittest discover -s tests -p test_launcher.py -v
+.venv/bin/python -m unittest discover -s tests -p test_browser_readiness.py -v
+.venv/bin/pyright --pythonpath .venv/bin/python
+```
+
+The commands execute ten terminal tests, eight native hook/archive/readiness tests, two ordinary fixture tests, fifteen launcher tests and seven browser observation tests. The terminal suite checks offline EOF between complete records, empty replay, valid closure, explicit reader failure and live reconnect from the same partial capture. It checks the visible status at widths of 20, 40 and 100 columns, including empty/whitespace timeout detail and an unfinished native reply. Status precedes optional control hints. Errors always have a readable error label; original nonempty detail and raw captures remain intact. Offline replay without a source boundary displays an incomplete-capture error. Live reconnect can follow that saved capture without submitting a new job. Partial-byte tails remain errors. The shared diagnostic suite executes ten tests independently of optional Rich installation. CI installs the optional lock in its own environment and runs these checks. Local execution does not qualify hosted CI for uncommitted source. The [experiment report](EXPERIMENT.md#claude-terminal-emulation-boundary) states public boundaries, cursor ownership, storage and parser limits. Final independent acceptance and source identities belong in the retained implementation report.
+
+The [standalone adapter and mapping reference](../support/README.md#standalone-native-claude-transcript-adapter) use native Claude `stream-json` records. The real transport saves native records before Agent Kit conversion and yields the same objects to its delegate consumer. The text files use the shared adapter. They do not use `consumer.events.jsonl` as input.
+
+Separate synthetic order and line jobs each retain 90 native records in the local qualification. Each owner completes with validated artifacts, and each exact job container is absent. Running the standalone file against each saved native JSONL capture produces bytes identical to the Worker's saved text file. The captures contain actual native Skill/Bash content and the expected order or line helper output. Native capture and final owner cleanup are checked separately.
+
+The focused support suite executes eight adapter tests. Two demo tests check unchanged record delivery, private file modes and capture failure propagation. The standalone mapping example executes with the standard library only. Positive typing includes the adapter in the support CI command. Model responses remain scripted. This is a native message transcript, not an interactive Claude Code terminal recording, CLI stderr capture or complete nested-event guarantee.
+
 ### Source and evidence scope
 
 The hosted baseline is commit [`9e344c3f92a84b0824f2c25c60cfe0f9eef4686a`](https://github.com/temporal-community/sandbox-orchestration-harness/commit/9e344c3f92a84b0824f2c25c60cfe0f9eef4686a). Both the [PR workflow](https://github.com/temporal-community/sandbox-orchestration-harness/actions/runs/48656907380) and [push workflow](https://github.com/temporal-community/sandbox-orchestration-harness/actions/runs/48656892683) succeed on that exact source. They qualify the earlier host path, not the later uncommitted Compose/browser implementation.
 
 The local synthetic verification on 2026-12-10 exercises the Compose implementation and failure corrections on that baseline plus uncommitted changes. Runtime source hashes below identify those tested bytes. Documentation edits follow that run. No hosted workflow result is claimed for the uncommitted Compose change.
+
+The native transcript adapter has a separate local qualification above. Its source is newer than the Compose source inventory. The earlier record does not establish the adapter's behavior. The adapter captures native Claude messages before Agent Kit conversion; it does not change the unchecked complete browser transcript or cold replay criteria.
 
 The local record includes a complete lead rerun, three distinct fresh independent roles and a narrow browser tool-output amendment. Original logs, histories, screenshots, native tool captures and reports are retained in the operator's local verification archive. This portable page summarizes them without embedding private archive paths. It is not a replacement for raw captures or a claim of tamper-proof provenance.
 

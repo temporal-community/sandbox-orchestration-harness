@@ -9,8 +9,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
+import webbrowser
 
 ROOT = Path(__file__).resolve().parent
 DOCKER = ["docker", "--host", "unix:///var/run/docker.sock"]
@@ -89,16 +93,198 @@ def down(output: Path) -> None:
     print(f"Stopped {deployment['AGENT_KIT_PROJECT']}; retained {output}")
 
 
+def terminal_preflight() -> tuple[list[str], dict[str, str], webbrowser.BaseBrowser]:
+    """Check the optional viewer and current desktop before admitting any work."""
+    if not sys.platform.startswith("linux") or not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise RuntimeError("demo requires an interactive Linux terminal; run it directly in a terminal")
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        raise RuntimeError("demo requires a graphical desktop browser (DISPLAY or WAYLAND_DISPLAY)")
+    size = os.get_terminal_size(sys.stdout.fileno())
+    if size.columns < 20 or size.lines < 7:
+        raise RuntimeError("demo terminal must provide at least 20 columns and 7 rows")
+    support = ROOT.parent / "support"
+    python = support / ".terminal-venv/bin/python"
+    if not python.is_file() or not os.access(python, os.X_OK):
+        raise RuntimeError("install the optional terminal environment first; see README.md: Optional terminal observation prototype")
+    environment = dict(os.environ)
+    environment["PYTHONPATH"] = str(support) + (os.pathsep + environment["PYTHONPATH"] if environment.get("PYTHONPATH") else "")
+    check = subprocess.run([str(python), "-c", "import curses; import claude_terminal.__main__; "
+                            "curses.setupterm(); "
+                            "assert curses.tigetnum('colors') >= 8, 'terminal needs color support'"],
+                           env=environment, capture_output=True, text=True, timeout=10)
+    if check.returncode:
+        raise RuntimeError("terminal renderer preflight failed; check TERM and optional dependencies: " + check.stderr.strip())
+    try:
+        browser = webbrowser.get()
+    except webbrowser.Error as error:
+        raise RuntimeError("no browser opener is available; configure a graphical browser with BROWSER") from error
+    if browser.name in ("www-browser", "links", "elinks", "lynx", "w3m"):
+        raise RuntimeError("demo requires a graphical browser opener; configure BROWSER")
+    return [str(python), "-m", "claude_terminal"], environment, browser
+
+
+def native_ready(base: str, session: str, run_id: str | None = None, *, timeout: float = 60) -> str:
+    """Wait for actual native initialization without advancing the viewer's capture."""
+    # Reserve one socket read timeout so a record arriving near the deadline
+    # cannot extend the overall readiness wait past the 60 second budget.
+    deadline = time.monotonic() + max(0, min(timeout, 60) - 5)
+    endpoint = base + "/demo/native/" + urllib.parse.quote(session, safe="") + "?from_offset=0"
+    observed_run = run_id or None
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(endpoint, timeout=min(5, max(0.01, deadline - time.monotonic()))) as stream:
+                while time.monotonic() < deadline:
+                    raw = stream.readline()
+                    if not raw:
+                        raise RuntimeError("native stream ended before initialization; inspect the owner outcome")
+                    if not raw.endswith(b"\n"):
+                        raise RuntimeError("incomplete native readiness record")
+                    row = json.loads(raw)
+                    if not isinstance(row, dict) or not isinstance(row.get("record"), dict):
+                        raise RuntimeError("native stream has no initialization: " + str(row))
+                    record = row["record"]
+                    if record.get("workflow_id") != session or not record.get("run_id"):
+                        raise RuntimeError("native readiness record belongs to another session")
+                    if observed_run is not None and record["run_id"] != observed_run:
+                        raise RuntimeError("native readiness record belongs to another run")
+                    observed_run = record["run_id"]
+                    message = json.loads(record["message_json"])
+                    if (record.get("kind") == "output" and isinstance(message, dict)
+                            and message.get("type") == "system" and message.get("subtype") == "init"):
+                        return observed_run
+        except urllib.error.HTTPError as error:
+            if error.code != 503:
+                raise
+            error.close()
+        except TimeoutError:
+            pass
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(0.5, remaining))
+    raise TimeoutError("native initialization was not observed within 60 seconds; reconnect with the same --session")
+
+
+def browser_ready(base: str, session: str, launch_id: str, run_id: str,
+                  opener: subprocess.Popen, *, timeout: float = 60) -> dict:
+    """Require a fresh stock page observation for this exact native execution."""
+    deadline = time.monotonic() + min(timeout, 60)
+    endpoint = (base + "/demo/browser-ready/" + urllib.parse.quote(session, safe="")
+                + "?" + urllib.parse.urlencode({"launch_id": launch_id}))
+    while time.monotonic() < deadline:
+        status = opener.poll()
+        if status is not None and status != 0:
+            raise RuntimeError(f"browser opener exited {status}; inspect the browser opener log and configure BROWSER")
+        try:
+            with urllib.request.urlopen(endpoint, timeout=min(5, max(0.01, deadline - time.monotonic()))) as response:
+                value = json.load(response)
+            if not isinstance(value, dict) or value.get("session_id") != session or value.get("launch_id") != launch_id:
+                raise RuntimeError("browser observation belongs to another session or launch attempt")
+            if value.get("ready") is True:
+                if value.get("run_id") != run_id:
+                    raise RuntimeError("browser observation belongs to another native run")
+                if value.get("mode") not in ("stream-attached", "closed-page-observed"):
+                    raise RuntimeError("unsupported browser observation mode")
+                status = opener.poll()
+                if status is not None and status != 0:
+                    raise RuntimeError(f"browser opener exited {status}; inspect the browser opener log and configure BROWSER")
+                return value
+        except urllib.error.HTTPError as error:
+            if error.code != 503:
+                raise
+            error.close()
+        except TimeoutError:
+            pass
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(0.5, remaining))
+    raise TimeoutError("stock browser page was not observed within 60 seconds; inspect the browser opener log, "
+                       "configure BROWSER and reconnect with the same --session")
+
+
+def demo(output: Path, fixture: str, session: str | None = None) -> None:
+    """Start the stock browser and passive terminal on one admitted child execution."""
+    reconnect = session is not None
+    command, environment, _ = terminal_preflight()
+    deployment = json.loads((output / "deployment.json").read_text())
+    base = f"http://127.0.0.1:{deployment['AGENT_KIT_PORT']}"
+    print(run([*compose(output), "up", "-d", "--wait", "--wait-timeout", "150"]))
+    request(output, "/health")
+    identity = str(uuid.uuid4()) if session is None else str(uuid.UUID(session.removeprefix("agent-kit-").removesuffix("-native")))
+    expected = "agent-kit-" + identity + "-native"
+    if session is not None and session != expected:
+        raise ValueError("--session must be the exact admitted child workflow ID")
+    session = expected
+    observers = output / "observers"
+    observers.mkdir(exist_ok=True)
+    capture = observers / (identity + ".jsonl")
+    launch_id = str(uuid.uuid4())
+    browser_url = base + "/?" + urllib.parse.urlencode({"s": session, "demo_launch": launch_id})
+    opener_log = observers / (identity + "-browser-" + launch_id + ".log")
+    opener_command = [sys.executable, "-m", "webbrowser", "-n", browser_url]
+    command += ["--url", base, "--session", session, "--capture", str(capture)]
+    receipt = observers / (identity + "-launcher.json")
+    details: dict = {"job_id": identity, "session": session, "fixture": fixture, "browser_url": browser_url,
+               "launch_id": launch_id, "browser_opener_command": opener_command, "browser_opener_log": str(opener_log),
+               "capture": str(capture), "terminal_command": command,
+               "reconnect_command": [sys.executable, str(ROOT / "stack.py"), "--output", str(output), "demo", "--session", session],
+               "state": "reconnecting" if reconnect else "admission-intent"}
+
+    def save() -> None:
+        receipt.write_text(json.dumps(details, indent=2) + "\n")
+        receipt.chmod(0o600)
+
+    save()
+    try:
+        value = request(output, "/api/sessions/" + session) if reconnect else None
+        if value is None:
+            # A supplied child always attaches, even when this host has no receipt.
+            value = request(output, "/api/sessions", data={"agent_workflow_type": fixture, "session_id": identity})
+        if value.get("workflow_id") != session or value.get("job_id") != identity:
+            raise RuntimeError("API returned a different admitted job")
+        details["admission"] = value
+        details["fixture"] = value["agent_workflow_type"]
+        details["state"] = "admitted"
+        save()
+        with opener_log.open("ab") as browser_output:
+            opener_log.chmod(0o600)
+            opener = subprocess.Popen(opener_command, stdin=subprocess.DEVNULL, stdout=browser_output,
+                                      stderr=subprocess.STDOUT, env=environment, close_fds=True,
+                                      start_new_session=True)
+        details["state"] = "browser-open-requested"
+        save()
+        print(f"Browser open requested: {browser_url}\nWaiting for native initialization; receipt: {receipt}", flush=True)
+        native_run = native_ready(base, session, value.get("agent_run_id"))
+        details["native_run_id"] = native_run
+        details["state"] = "native-ready"
+        save()
+        print("Waiting for the stock browser page observation", flush=True)
+        observation = browser_ready(base, session, launch_id, native_run, opener)
+        details["browser_observation"] = observation
+        details["state"] = "views-ready"
+        save()
+        print(f"Browser {observation['mode']}; opening terminal observer for {session}; Q exits only this observer", flush=True)
+        os.execve(command[0], command, environment)
+    except (OSError, ValueError, RuntimeError) as error:
+        details["state"], details["error"] = "launcher-failed", str(error)
+        save()
+        raise RuntimeError(f"{error}; job identity retained in {receipt}. Browser URL: {browser_url}. "
+                           f"Browser opener log: {opener_log}. Reconnect with --session {session}") from error
+
+
 def main() -> None:
     """Expose preparation, readiness, diagnostics, fixture admission and safe shutdown."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--port", type=int, default=18019)
-    parser.add_argument("command", choices=("prepare", "up", "status", "logs", "orders", "lines", "down", "inspect"))
+    parser.add_argument("command", choices=("prepare", "up", "status", "logs", "orders", "lines", "down", "inspect", "demo"))
+    parser.add_argument("--fixture", choices=("orders", "lines", "complex", "showcase"), default="orders")
+    parser.add_argument("--session", help="reconnect demo to an existing admitted child workflow")
     args = parser.parse_args()
     output = args.output.absolute()
     if args.command == "prepare":
         prepare(output, args.port)
+    elif args.command == "demo":
+        demo(output, args.fixture, args.session)
     elif args.command == "up":
         print(run([*compose(output), "up", "-d", "--wait", "--wait-timeout", "150"]))
         print(json.dumps(request(output, "/health")))

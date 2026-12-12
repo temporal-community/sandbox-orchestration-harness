@@ -1,0 +1,13 @@
+{
+  "workspace": "workspace",
+  "plugin": "plugin",
+  "skill": "showcase-demo:reconcile",
+  "prompts": ["SHOWCASE_RECONCILE", "SHOWCASE_READ_REPORT"],
+  "model": "claude-sonnet-4-6",
+  "tools": ["Skill", "Bash", "Agent", "Glob", "Read", "Edit", "mcp__plugin_showcase-demo_catalog__lookup", "mcp__plugin_showcase-demo_catalog__inventory_value"],
+  "allowed_tools": ["Skill", "Bash", "Agent", "Glob", "Read", "Edit", "mcp__plugin_showcase-demo_catalog__lookup", "mcp__plugin_showcase-demo_catalog__inventory_value"],
+  "artifacts": ["showcase-report.json"],
+  "runtime_env_file": "../runtime-env.json",
+  "max_turns": 24,
+  "timeout_seconds": 600
+}

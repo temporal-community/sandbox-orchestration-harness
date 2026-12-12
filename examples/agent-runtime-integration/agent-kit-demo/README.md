@@ -4,7 +4,7 @@ This experimental application runs a caller supplied local Skill and helper thro
 
 The application accepts a local plugin directory, workspace files, prompts, model, tools, allowed tools, turn/time limits and relative artifact paths. It returns execution metadata and hashes of declared files. It does not require an order-summary output schema. The two synthetic configurations select an order summary and a line count without a production code change. Their model server is a test fixture that selects real native tools and reads their actual output. It performs no inference.
 
-The [experiment report](EXPERIMENT.md) records the verified source, hosted evidence, local Skill execution, live consumer observations, failure checks and limits.
+The [experiment report](EXPERIMENT.md) records the verified source, hosted evidence, local Skill execution, live consumer observations, failure checks and limits. Its [upstream/custom ownership table](EXPERIMENT.md#upstream-capabilities-and-custom-integration) identifies each reused component, the custom glue, storage location and recovery guarantee.
 
 The [evidence checklist](EVIDENCE.md) identifies the tested claims, commands, observed results and limits. The [master checklist](../EVIDENCE.md) compares proof across both demos.
 
@@ -24,7 +24,7 @@ The supplied commands run a local synthetic job through the real Agent Kit, Clau
 
 The [Agent Kit browser console](#agent-kit-browser-console) connects fixture selection to the Go compute owner and shows its native event stream. The host diagnostic commands below use `app.py attach` and standard `tail` or optional `jq`. The demo does not provide general replacement-host recovery, cloud allocation or confidential deployment. See [ownership, credentials and limits](#ownership-credentials-and-limits) before using other workloads.
 
-## Start the Compose console
+## Start the full demo
 
 ### Host requirements
 
@@ -39,6 +39,7 @@ The qualified environment is Linux x86_64 with local Docker Engine, including Li
 | Go | Use Go 1.26.2 or later, compatible with `../../../sdk/go.mod`. Preparation builds the Go service executable on the host. |
 | Python and uv | Provide Python 3.12, `uv` and `uvx` from uv 0.13.0. Preparation creates this demo's `.venv` and installs locked packages. |
 | Browser | Use a browser with JavaScript enabled. Local verification exercises Chromium. |
+| Architecture page build | Provide Node.js 22 or later and npm to build the separate runtime architecture page. |
 | Network and filesystem | Initial preparation downloads public source, packages and images. Provide writable checkout/build paths and a fresh absolute output path visible to the daemon. |
 
 [Docker Desktop includes Engine, CLI and Compose](https://docs.docker.com/compose/install/), but that alone does not qualify this demo on every platform. On Windows, Docker Desktop's WSL 2 backend is a possible configuration to validate, not a tested substitute for the local Engine setup. It must expose the required Linux socket and preserve daemon-visible paths for job mounts created by the service Workers. Docker Desktop's [Docker VMM mode has no socket inside the WSL distribution](https://docs.docker.com/desktop/features/wsl/#use-docker-from-wsl-distributions-with-docker-vmm), so it does not meet this example's socket contract. Native macOS/Desktop path translation and remote Docker daemons are outside the qualified configuration. A Linux x86_64 virtual machine can keep the checkout, daemon and output in one filesystem namespace.
@@ -58,7 +59,7 @@ docker compose version
 docker buildx version
 ```
 
-Node, pnpm, the browser asset build, the native Claude CLI and the Temporal server run or build inside containers. They need no separate host installation for the Compose path. The host diagnostic path below additionally needs Temporal CLI 1.9.1. The supplied fixtures need no model account, API key, paid inference or cloud allocation.
+The stock console's Node/pnpm asset build, native Claude CLI and Temporal server run or build inside containers. Building the separate architecture page requires Node.js and npm on the host. The host diagnostic path below additionally needs Temporal CLI 1.9.1. The supplied fixtures need no model account, API key, paid inference or cloud allocation.
 
 ### Files and disk space
 
@@ -79,8 +80,46 @@ Run these commands from this demo directory. Select a new absolute output direct
 
 ```bash
 python3 stack.py --output /tmp/agent-kit-console prepare
-python3 stack.py --output /tmp/agent-kit-console up
 ```
+
+Install the [terminal environment](#optional-terminal-observation-prototype) and build the runtime architecture page:
+
+```bash
+npm --prefix architecture ci
+npm --prefix architecture run build
+```
+
+Run the full demo from an interactive Linux terminal with a graphical browser:
+
+```bash
+python3 architecture/demo.py --output /tmp/agent-kit-console
+```
+
+The full command starts the runtime architecture observer first, waits for its Docker/event sources and browser connection, then starts the Compose services and the selected job. It opens the stock Agent Kit console and native terminal for that same execution through the core launcher. The default workload is the four minute reconciliation suite. Use `--fixture orders`, `--fixture lines` or `--fixture complex` for a shorter fixture. `--session agent-kit-REPLACE_WITH_JOB_ID-native` reconnects to an existing admission. The architecture collector remains separate from compute ownership and continues after the native terminal closes. Its owned observer process can be stopped after job cleanup with:
+
+```bash
+python3 architecture/demo.py --output /tmp/agent-kit-console --stop-observer
+```
+
+The core two-view command remains available for the browser and terminal journey:
+
+```bash
+python3 stack.py --output /tmp/agent-kit-console demo --fixture orders
+```
+
+The `demo` command starts or reuses the prepared Compose services, admits one job, opens the stock Agent Kit browser console for that job, and displays the same session in the current terminal. Before opening the terminal, it waits for both the native initialization record and a successful stock browser stream attachment for the exact child run. A fresh launch identifier binds the browser request to this invocation. It checks terminal and browser prerequisites before admission. Use `--fixture lines`, `--fixture complex` or `--fixture showcase` for the other supplied configurations. Both views use the port from `deployment.json`; no additional terminal service or port is required. `BROWSER` can select the host's graphical browser opener. Opener output goes to a separate log and cannot corrupt the terminal display.
+
+The launcher retains its session, browser URL, capture path, command, browser observation mode and error in `observers/<job-id>-launcher.json`. Q exits only the terminal observer. To reopen both views without another admission, use the exact child Workflow ID from that receipt:
+
+```bash
+python3 stack.py --output /tmp/agent-kit-console demo --session agent-kit-REPLACE_WITH_JOB_ID-native
+```
+
+If the native child does not exist yet, the native endpoint returns retryable HTTP 503. The launcher waits up to 60 seconds for native initialization and then up to 60 seconds for browser observation. It reports other HTTP failures, wrong session/run/launch identities and incomplete output. A completed job uses a separately labeled observation of the stock page's JavaScript status request because the upstream console does not attach a new live stream for a closed session. That mode proves page execution, not uncached historical chat replay or rendered pixels. A launch failure leaves the job under the existing Go owner's control. Inspect the retained opener log, reconnect with the same identity, or use safe shutdown; do not submit a replacement job to recover a display.
+
+The following browser-only path and existing `orders`/`lines` host commands remain available for diagnostics. Start its prepared services with `python3 stack.py --output /tmp/agent-kit-console up`.
+
+If the desktop opener cannot start a browser from WSL, select an installed graphical Linux browser with `BROWSER`, for example `BROWSER='chromium --new-window %s'`. The launcher records opener output and refuses to declare both views ready without a fresh browser observation. This selection changes the desktop display only; it does not select a model or execution owner.
 
 Open http://127.0.0.1:18019 in a browser. Select **Order summary (synthetic)** to create the first job. Select **Line count (synthetic)** to create the second. Each selection prepares the supplied configuration, starts `RunSkill` on the Go owner queue, persists its owner/child identities and admits only its typed `execute` operation. The console shows actual `Synthetic progress. ` responses, Skill/Bash inputs, tool results and terminal state. The endpoint scripts model responses; the real native CLI executes the Skills and helpers. Arbitrary chat and runtime configuration edits are disabled. A browser text reply or idle agent alone is not success.
 
@@ -108,7 +147,86 @@ docker compose --env-file /tmp/agent-kit-console/compose.env -f compose.yaml run
 docker compose --env-file /tmp/agent-kit-console/compose.env -f compose.yaml run --rm client python app.py attach --state /tmp/agent-kit-console/jobs/<job-id>/consumer.json
 ```
 
+### Native Claude output in a terminal
+
+This demo supplies a passive Claude terminal observer, a plain diagnostic transcript and the Agent Kit event consumer. The observer shows supplied native content with a Claude Code style layout and collapsible details. The [experiment report](EXPERIMENT.md#claude-terminal-emulation-boundary) describes the upstream hooks, the selected execution boundary and its limits. The diagnostic commands below remain usable without viewer dependencies or an extra service or port.
+
+After starting a fixture, set `JOB` to its admitted job ID. List its native launch files:
+
+```bash
+JOB=replace-with-the-admitted-job-id
+docker compose --env-file /tmp/agent-kit-console/compose.env -f compose.yaml run --rm -T client \
+  ls "/tmp/agent-kit-console/jobs/$JOB/native"
+```
+
+Set `LAUNCH` to the file name without its extension. The [standalone plain adapter](../support/native_runtime_support/claude_transcript.py) writes a readable diagnostic transcript. Its [mapping reference and runnable example](../support/README.md#standalone-native-claude-transcript-adapter) describe each extraction. Follow that text in another terminal:
+
+```bash
+LAUNCH=replace-with-the-native-launch-id
+docker compose --env-file /tmp/agent-kit-console/compose.env -f compose.yaml run --rm -T client \
+  tail -n +1 -F "/tmp/agent-kit-console/jobs/$JOB/native/$LAUNCH.txt"
+```
+
+The Worker writes this file while it reads native messages. It does not require `app.py attach`. Each `.jsonl` file retains the original native JSON values and can be rendered again with the standalone adapter. A new launch gets new files. Reader retries append to existing files, so repeated records remain visible. Raw capture or rendering errors propagate through the transport; recording is required on this demo path.
+
+This display preserves native text and tool content with explicit labels. It does not reproduce Claude Code's interactive terminal interface. Partial records remain in JSONL; the text display waits for completed native messages. The synthetic model still supplies scripted responses. A native result does not prove the Go owner's artifact validation or cleanup; check the owner outcome separately. Press Ctrl+C to stop only the display.
+
+### Optional terminal observation prototype
+
+The separate `support/claude_terminal` package reads original native records through the admitted session's HTTP extension. It uses Python 3.12, Linux `curses` and locked Rich dependencies in its own optional environment. It needs no Docker socket, model credential or listening port. Keep the sibling support directory on disk. This is a read only display, not an interactive Claude execution client. It preserves supplied content with a similar layout; exact native terminal rendering and arbitrary future CLI versions are not promised.
+
+From this demo directory, install the optional environment:
+
+```bash
+uv venv --python 3.12 ../support/.terminal-venv
+uv pip install --python ../support/.terminal-venv/bin/python --require-hashes -r ../support/claude_terminal/requirements.txt
+```
+
+Use `stack.py demo` above for the concurrent journey. For a manual diagnostic attachment, start a fixture, set `JOB` to its returned job ID, and run this command in a Linux terminal after its native child is ready:
+
+```bash
+JOB=replace-with-the-admitted-job-id
+PYTHONPATH=../support ../support/.terminal-venv/bin/python -m claude_terminal --url http://127.0.0.1:18019 \
+  --session "agent-kit-$JOB-native" --capture "/tmp/agent-kit-$JOB-observation.jsonl"
+```
+
+Ctrl+O toggles details. P toggles original protocol records. F follows the latest output. Arrow and page keys scroll. Q exits only the observer. JSON and protocol values use dim styling. The capture retains original output and separate input records. Native message/block/session/parent identities govern reconstruction. Unsupported content remains in the separate protocol view. Unknown versions remain unqualified.
+
+To reconnect, run the same command with the same capture path and session. It reconstructs saved state and requests records after the saved global stream offset. It does not submit another job or launch another CLI. For saved replay without a network connection, use:
+
+```bash
+PYTHONPATH=../support ../support/.terminal-venv/bin/python -m claude_terminal --replay "/tmp/agent-kit-$JOB-observation.jsonl"
+```
+
+Sequence gaps, conflicting replay, receiver truncation and reader failures are errors. `source ended` does not prove owner success. Inspect `/demo/outcome/agent-kit-$JOB-native` and use safe shutdown below. The SDK parser can discard malformed stdout tails before the hook; the observer cannot diagnose bytes that never reach it. Local reconnect covers native nested Agent activity on this connection, not every Agent Kit child Workflow or replacement host. The model and CLI version in the header come from native initialization. These fixtures request Sonnet 4.6 but use scripted local responses, not real inference.
+
+The additional `tests/fixtures/complex/job.json` configuration requests nested Agent activity, parallel Bash calls, long multiline output and an expected tool error. Select **Terminal qualification (synthetic)** in the console, or POST `{"agent_workflow_type":"complex"}` to `/api/sessions`. It uses the same Go owner and admission path. Its scripted stream pauses between partial text deltas to permit interruption tests. The two ordinary fixture commands remain unchanged. The model performs no inference.
+
+### Four minute reconciliation suite
+
+```bash
+python3 stack.py --output /tmp/agent-kit-console demo --fixture showcase
+```
+
+This opt-in suite runs the packaged reconciliation Skill with native Glob, Read, Edit, Agent and Bash tools and a local mock MCP catalog over standard input/output. It deliberately requests lowercase `bolt`, receives the catalog's exact-match error, retries with `BOLT`, corrects the plan, inspects files in a nested agent, and generates `showcase-report.json`. A second turn reads and verifies that retained report without rewriting it. The expected inventory value is 16,200 cents. The helper computes the report from actual files and validates source hashes; the mock catalog supplies only synthetic data.
+
+The model selects tools through scripted responses and performs no inference. Scheduling delays make the suite take about four minutes. Intermediate model responses contain tool calls only, with no phase narration or simulated reasoning. The stock console shows actual tool activity and computed final results. The native terminal preserves the supplied records. Close and reconnect only the observer to watch the same sandbox execution continue. The [suite instructions](tests/fixtures/showcase/plugin/skills/reconcile/SKILL.md) describe the workload. Inspect the separate owner outcome and artifact hashes after completion, then use safe shutdown below.
+
 Only Go and Python Workers receive the Docker socket. The API, UI, synthetic model and native job receive no socket or Namespace credential. The browser port binds only to loopback. The native network is internal. The service workers share a separate control network with Temporal. Docker control access and trusted host mounts do not provide confidentiality from the host or confinement for hostile code.
+
+### Live architecture view
+
+The optional [architecture observer](architecture/README.md) shows the container, sandbox and native process lifecycle beside these two views. Build its page with Node.js 22 or later and npm, then start the observer before the stack if you want to capture service startup:
+
+```bash
+npm --prefix architecture ci
+npm --prefix architecture run build
+AGENT_KIT_PROJECT=$(python3 -c 'import json; print(json.load(open("/tmp/agent-kit-console/deployment.json"))["AGENT_KIT_PROJECT"])')
+python3 architecture/observer.py --project "$AGENT_KIT_PROJECT" --console-url http://127.0.0.1:18019 \
+  --port 18032 --record /tmp/agent-kit-console/architecture.jsonl
+```
+
+Open http://127.0.0.1:18032. This host observer reads Docker and application events; it does not allocate compute or control jobs. It is separate from the stock Agent Kit console. Its legend distinguishes configured routes, observed activity, network membership and ended connections. Network membership alone does not establish packet traffic. Stop it with Ctrl+C after owner cleanup.
 
 ### Safe shutdown and interrupted services
 
@@ -189,7 +307,7 @@ Keep both `attach` and `tail` running. `tail` prints existing receipts and follo
 tail -n +1 -F /tmp/agent-kit-orders/consumer.events.jsonl | jq --unbuffered -c '{offset: .root_resume_offset, event: .event.event}'
 ```
 
-Watch for `reply_delta` events with response text, `tool_requested` events with Skill or Bash inputs, and `tool_end` events with tool results. Model and turn events show progress around these operations. The synthetic fixture emits `Synthetic progress. ` and selects real native tools. These are scripted model responses, not live model inference. The native Claude CLI executes the Skill and helper inside Docker and returns their actual results.
+Watch for `reply_delta` events with response text, `tool_requested` events with Skill or Bash inputs, and `tool_end` events with tool results. Model and turn events show progress around these operations. The ordinary order and line fixtures emit `Synthetic progress. ` and select real native tools. The showcase suite uses tool calls without intermediate narration. These are scripted model responses, not live model inference. The native Claude CLI executes the Skill and helper inside Docker and returns their actual results.
 
 Press Ctrl+C in the `tail` terminal to stop the display. This does not stop the consumer or job. If `attach` disconnects or reports no progress, inspect the owner and run `attach` again with the same state file:
 

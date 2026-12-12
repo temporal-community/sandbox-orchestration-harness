@@ -160,6 +160,19 @@ jobs:
           tar -xzf "$RUNNER_TEMP/agent-kit-temporal.tar.gz" -C "$RUNNER_TEMP/agent-kit-tools/bin" temporal
       - name: Build pinned native package and Agent Kit
         run: python3 prepare.py
+      - name: Check optional terminal observer
+        run: |
+          uv venv --python 3.12 ../support/.terminal-venv
+          uv pip install --python ../support/.terminal-venv/bin/python --require-hashes -r ../support/claude_terminal/requirements.txt
+          PYTHONPATH=../support ../support/.terminal-venv/bin/python -m unittest discover -s ../support/claude_terminal/tests -v
+          .venv/bin/python -m unittest discover -s tests -p 'test_native_*.py' -v
+          .venv/bin/python -m unittest discover -s tests -p test_terminal_model.py -v
+          .venv/bin/python -m unittest discover -s tests -p test_launcher.py -v
+          .venv/bin/python -m unittest discover -s tests -p test_browser_readiness.py -v
+          .venv/bin/python -m unittest discover -s tests -p test_showcase_model.py -v
+      - name: Type check optional terminal observer
+        working-directory: examples/agent-runtime-integration/support
+        run: ../agent-kit-demo/.venv/bin/pyright --pythonpath .terminal-venv/bin/python claude_terminal
       - name: Check owner and typed native boundaries
         run: |
           go test -count=1 ./...
@@ -231,7 +244,7 @@ jobs:
           go test -count=1 ./...
           go vet ./...
           ../native-skill-demo/.venv/bin/python -m unittest discover -s tests -v
-          ../native-skill-demo/.venv/bin/pyright --pythonpath ../native-skill-demo/.venv/bin/python native_runtime_support/contracts.py native_runtime_support/docker.py tests/types/valid.py
+          ../native-skill-demo/.venv/bin/pyright --pythonpath ../native-skill-demo/.venv/bin/python native_runtime_support/contracts.py native_runtime_support/docker.py native_runtime_support/claude_transcript.py tests/types/valid.py
           set +e
           ../native-skill-demo/.venv/bin/pyright --pythonpath ../native-skill-demo/.venv/bin/python --outputjson tests/types/invalid.py > "$RUNNER_TEMP/shared-negative-types.json"
           python_status=$?

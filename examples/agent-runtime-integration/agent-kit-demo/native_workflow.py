@@ -21,6 +21,7 @@ with workflow.unsafe.imports_passed_through():
     from temporalio.claude_agent_sdk import TransportActivityOptions
     from connector import Binding, METADATA
     from job import validate_request
+    from native_observer import NATIVE_TOPIC, NativeRecord
 
 
 class SkillRequest(BaseModel):
@@ -86,7 +87,8 @@ class PortableSkillAgent:
         validate_request(data.request.model_dump())
         Binding.decode(json.dumps(asdict(data.binding)))
         self.started = False
-        self.runner = AgentWorkflowRunner(config, stream=WorkflowStream(),
+        self.stream = WorkflowStream()
+        self.runner = AgentWorkflowRunner(config, stream=self.stream,
                                          approval_policy_default=ToolApprovalPolicy.allow_tools(data.request.tools))
 
     @agent.accepts(mid_turn=MidTurn.REJECT)
@@ -117,6 +119,7 @@ class PortableSkillAgent:
             plugins=[{"type": "local", "path": "/job/files/plugin"}],
             skills=[request.skill], tools=request.tools, allowed_tools=request.allowed_tools,
             model=request.model, max_turns=request.max_turns,
+            forward_subagent_text=True, include_hook_events=True,
             env={METADATA: json.dumps(asdict(binding), sort_keys=True)},
         )
         client = AgentKitClaudeSDKClient(options, runner=self.runner,
@@ -126,7 +129,14 @@ class PortableSkillAgent:
             await client.connect()
             for index, prompt in enumerate(request.prompts):
                 instruction = f"Invoke the Skill tool for {request.skill} and follow its instructions.\n\n" if index == 0 else ""
-                await client.query(instruction + prompt)
+                sent = instruction + prompt
+                info = workflow.info()
+                context = self.runner.current_stream_context
+                self.stream.topic(NATIVE_TOPIC, type=NativeRecord).publish(NativeRecord(
+                    "input", info.workflow_id, info.run_id, "input", index + 1,
+                    json.dumps(context.model_dump() if context else None),
+                    json.dumps({"type": "user", "message": {"role": "user", "content": sent}}, ensure_ascii=False)))
+                await client.query(sent)
                 finished = False
                 async for message in client.receive_response():
                     if isinstance(message, SystemMessage) and message.subtype == "init":

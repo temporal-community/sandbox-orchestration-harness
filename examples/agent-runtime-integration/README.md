@@ -2,14 +2,27 @@
 
 These experimental examples connect native Claude execution to compute owned by the sandbox orchestration harness. They demonstrate resource ownership, native process attachment, package and result identity, checked cleanup, and application-level event delivery. Native Skill execution already exists in upstream tooling. The contribution here is the integration of those mechanisms with the harness's lifecycle and failure contracts.
 
+## What these examples add
+
+Existing tooling can stage Skill packages, run Claude Code in a sandbox, and retain native session files. These examples connect those capabilities to explicit compute ownership and acceptance checks:
+
+- **One compute owner:** a harness owner Workflow allocates and deletes each job runtime. The native Connector attaches to that selected resource without creating a second owner.
+- **Checked identities:** resource, configuration, package, job and native launch identities are checked at their applicable boundaries. The Agent Kit demo also binds caller options and input files to an immutable manifest.
+- **Validated results:** the owner checks declared artifacts and hashes. A final text response alone does not establish successful execution.
+- **Separate cleanup evidence:** native process stop and exact job-container deletion have separate checks. Cancellation, failed validation and unproved cleanup remain visible in the owner outcome.
+- **Observation through the execution boundary:** the Agent Kit demo exposes native activity and consumer reconnect through the existing SDK connection. Its terminal and architecture views complement the stock console, showing the same job from native execution and runtime lifecycle perspectives.
+- **Reproducible qualification:** local synthetic workloads exercise real CLI tools, result files and lifecycle effects, with per-demo evidence and explicit limits. The expanded Agent Kit suite also exercises a local mock MCP catalog and nested tool activity.
+
+This is a composition and qualification contribution. It does not claim to introduce remote Skill execution. The [existing tools](#existing-tools) comparison identifies the reused components, and each demo's evidence checklist states what its own execution proves.
+
 ## Choose an example
 
 | Example | Purpose | Run instructions |
 | --- | --- | --- |
 | Native Skill demo | Run a fixed order-summary Skill and its real helper, resume the native session and independently check the result | [native-skill-demo](native-skill-demo/README.md) |
-| Agent Kit demo | Start separate Compose services, select either synthetic Skill in the upstream browser console and read native responses/tools; retain host diagnostics | [agent-kit-demo](agent-kit-demo/README.md) |
+| Agent Kit demo | Start separate Compose services, run synthetic Skills through the stock console and concurrent native terminal, and retain host diagnostics | [agent-kit-demo](agent-kit-demo/README.md) |
 
-The native Skill demo preserves its fixed workload and dependency pins. The Agent Kit demo has its own compatible pins and two different configuration-selected synthetic Skills. Each example keeps a separate Go module and Python environment. Both consume the [shared support](support/README.md) through their ordinary setup. Follow its own build and run commands; the repository's lifecycle-example `make bins` target does not set these up.
+The native Skill demo preserves its fixed workload and dependency pins. The Agent Kit demo has its own compatible pins, order and line Skills, a complex terminal fixture, and an opt-in four minute reconciliation suite with local mock MCP tools. Each example keeps a separate Go module and Python environment. Both consume the [shared support](support/README.md) through their ordinary setup. Follow its own build and run commands; the repository's lifecycle-example `make bins` target does not set these up.
 
 ## Execution and ownership
 
@@ -111,7 +124,9 @@ The examples add native package/job/process checks and Agent Kit consumer superv
 | [Temporal custom transport sample](https://github.com/temporalio/samples-python/tree/c687cd265289b17f78f7cfe65926b2785a9a3064/claude_agent_sdk_plugin/plugin_with_custom_transport) | Runs Skills/MCP in Docker Sandboxes with subprocess delegation and session/workspace hooks |
 | [Docker Sandboxes and kits](https://docs.docker.com/ai/sandboxes/customize) | Existing environment, tool and Skill packaging capabilities to compare before introducing another general package system |
 
-The custom transport sample uses Docker Sandboxes (`sbx`). These examples use a local Docker Engine provider implementing the harness contract. The Agent Kit demo delegates native protocol work to the integration's public `SubprocessConnector`. The fixed demo keeps its older pinned process interface. Neither implements a replacement agent framework. The shared SDK is unchanged by this example contribution.
+The custom transport sample already stages a Skill and MCP helper, executes them in Docker Sandboxes (`sbx`), and saves and restores native session and workspace files through lifecycle hooks. Its instructions leave sandbox removal to the user. These examples use a local Docker Engine provider with one harness compute owner, admitted package and resource identities, artifact validation, and separate native-stop and compute-deletion checks. The fixed example validates one known workload. The Agent Kit example adds typed caller configuration and supervised event consumption. This is an integration and qualification contribution, not a claim to invent remote Skill execution.
+
+The Agent Kit demo delegates native protocol work to the integration's public `SubprocessConnector`. The fixed demo keeps its older pinned process interface. Neither implements a replacement agent framework. The shared SDK is unchanged by this example contribution. The Agent Kit [experiment report](agent-kit-demo/EXPERIMENT.md) owns its separate Compose service architecture and detailed native observation path. Compose does not apply to the fixed demo.
 
 ## Integration contracts exercised
 

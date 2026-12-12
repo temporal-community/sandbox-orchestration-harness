@@ -6,6 +6,8 @@ import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import asdict, dataclass
 import json
+import os
+from pathlib import Path
 import shutil
 import uuid
 
@@ -19,6 +21,7 @@ from temporalio.claude_agent_sdk import (
 
 from native_runtime_support.contracts import JobBinding as RuntimeBinding, ControlOperation, Launch, Status, Stop, GuardObservation
 from native_runtime_support import docker as runtime
+from native_runtime_support.claude_transcript import record_message
 from native_runtime_support.docker import METADATA, DOCKER, PYTHON, encoded
 
 
@@ -83,9 +86,17 @@ class HarnessTransport(Transport):
         await self.delegate.end_input()
 
     async def read_messages(self) -> AsyncIterator[Output]:
-        """Yield the SDK's native parsed output without another output pump."""
-        async for message in self.delegate.read_messages():
-            yield message
+        """Retain native output before Agent Kit mapping, then yield it unchanged."""
+        directory = Path(os.environ.get("AGENT_KIT_OUTPUT", "/tmp/agent-kit-native-output")) / "jobs" / self.binding.job_id / "native"
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        raw_path = directory / f"{self.launch_id}.jsonl"
+        text_path = directory / f"{self.launch_id}.txt"
+        with raw_path.open("a", encoding="utf-8") as raw, text_path.open("a", encoding="utf-8") as transcript:
+            raw_path.chmod(0o600)
+            text_path.chmod(0o600)
+            async for message in self.delegate.read_messages():
+                record_message(message, raw, transcript)
+                yield message
 
     async def close(self) -> None:
         """Close communication and require the remote process stop acknowledgement."""
