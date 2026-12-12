@@ -192,6 +192,13 @@ jobs:
           python3 stack.py --output "$RUNNER_TEMP/agent-kit-console" up
           docker compose --env-file "$RUNNER_TEMP/agent-kit-console/compose.env" -f compose.yaml run --rm client python tests/probe_compose.py
           python3 stack.py --output "$RUNNER_TEMP/agent-kit-console" down
+      - name: Package Compose evidence
+        if: always()
+        run: |
+          if [[ -d "$RUNNER_TEMP/agent-kit-console" ]]; then
+            sudo tar --create --gzip --file - --directory "$RUNNER_TEMP" -- agent-kit-console \
+              > "$RUNNER_TEMP/agent-kit-console.tar.gz"
+          fi
       - name: Retain synthetic proof
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -199,7 +206,7 @@ jobs:
           name: agent-kit-synthetic-evidence
           path: |
             ${{ runner.temp }}/agent-kit-proof
-            ${{ runner.temp }}/agent-kit-console
+            ${{ runner.temp }}/agent-kit-console.tar.gz
             ${{ runner.temp }}/agent-kit-negative-types.json
             examples/agent-runtime-integration/agent-kit-demo/.build/runtime.json
           if-no-files-found: ignore

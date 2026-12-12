@@ -1,12 +1,17 @@
 """Check one admission, exact observer identity and bounded native readiness."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from email.message import Message
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
 from pathlib import Path
+import signal
+import socket
 import tempfile
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
@@ -36,6 +41,166 @@ class LauncherTests(unittest.TestCase):
             "workflow_id": self.session, "run_id": "child-run", "kind": kind,
             "message_json": json.dumps(message or {"type": "system", "subtype": "init"}),
             **fields}}) + "\n").encode()
+
+    @contextmanager
+    def endpoint(self, body: bytes, *, progressing=False):
+        """Serve actual HTTP bytes, optionally keeping a partial body active."""
+        stop = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                if not progressing:
+                    self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                try:
+                    if progressing:
+                        self.wfile.write(body[:1])
+                        self.wfile.flush()
+                        while not stop.wait(0.01):
+                            self.wfile.write(b" ")
+                            self.wfile.flush()
+                    else:
+                        self.wfile.write(body)
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            def log_message(self, format: str, *args) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            stop.set()
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=1)
+            self.assertFalse(worker.is_alive())
+
+    def wait_for(self, kind: str, base: str, timeout: float):
+        """Call either real readiness boundary with the same exact identities."""
+        if kind == "native":
+            return stack.native_ready(base, self.session, "child-run", timeout=timeout)
+        opener = MagicMock()
+        opener.poll.return_value = 0
+        return stack.browser_ready(base, self.session, self.launch_id, "child-run", opener, timeout=timeout)
+
+    def test_wrapped_socket_timeout_retries_then_real_response_succeeds(self):
+        connect = socket.create_connection
+        for kind, body in (("native", self.record()), ("browser", json.dumps(self.observation()).encode())):
+            attempts = []
+
+            def connecting(*args, **kwargs):
+                attempts.append(True)
+                if len(attempts) == 1:
+                    raise socket.timeout("connection timed out")
+                return connect(*args, **kwargs)
+
+            with self.subTest(kind=kind), self.endpoint(body) as base, \
+                    patch.object(socket, "create_connection", side_effect=connecting), \
+                    patch.object(stack.time, "sleep"):
+                value = self.wait_for(kind, base, 1)
+            self.assertEqual(len(attempts), 2)
+            self.assertEqual(value, "child-run" if kind == "native" else self.observation())
+            self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+            self.assertEqual(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)
+
+    def test_real_urllib_timeout_exhaustion_preserves_refusal(self):
+        sleep = time.sleep
+        for kind in ("native", "browser"):
+            with self.subTest(kind=kind), \
+                    patch.object(socket, "create_connection", side_effect=socket.timeout("no connection")) as connecting, \
+                    patch.object(stack.time, "sleep", side_effect=lambda seconds: sleep(min(seconds, 0.005))):
+                started = time.monotonic()
+                with self.assertRaisesRegex(TimeoutError, "within 60 seconds.*--session"):
+                    self.wait_for(kind, "http://127.0.0.1:1", 0.08)
+                self.assertGreater(connecting.call_count, 1)
+                self.assertLess(time.monotonic() - started, 0.6)
+            refusal = ConnectionRefusedError("refused")
+            with patch.object(socket, "create_connection", side_effect=refusal) as connecting:
+                with self.assertRaises(urllib.error.URLError) as caught:
+                    self.wait_for(kind, "http://127.0.0.1:1", 1)
+                self.assertIs(caught.exception.reason, refusal)
+                self.assertEqual(connecting.call_count, 1)
+            self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+
+    def test_progressing_native_and_browser_bodies_obey_total_deadline(self):
+        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+        for kind, body in (("native", self.record()), ("browser", json.dumps(self.observation()).encode())):
+            with self.subTest(kind=kind), self.endpoint(body, progressing=True) as base:
+                started = time.monotonic()
+                with self.assertRaisesRegex(TimeoutError, "within 60 seconds.*--session"):
+                    self.wait_for(kind, base, 0.12)
+                self.assertLess(time.monotonic() - started, 0.6)
+            self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+            self.assertEqual(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)
+            self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, set()), previous_mask)
+
+    def test_deadline_rejects_late_success_even_if_timer_delivery_is_delayed(self):
+        for kind, body in (("native", self.record()), ("browser", json.dumps(self.observation()).encode())):
+            times = [0, 0, 0, 0, 2, 2, 2] if kind == "native" else [0, 0, 0, 2, 2, 2]
+            with self.subTest(kind=kind), \
+                    patch.object(stack.signal, "setitimer"), \
+                    patch.object(stack.time, "monotonic", side_effect=times), \
+                    patch.object(stack.urllib.request, "urlopen", return_value=io.BytesIO(body)):
+                with self.assertRaisesRegex(TimeoutError, "within 60 seconds"):
+                    self.wait_for(kind, "http://127.0.0.1:1", 1)
+
+    def test_foreign_alarm_state_is_preserved_without_network_access(self):
+        handler = lambda _number, _frame: None
+        for state in ("handler", "active", "blocked-pending"):
+            old_handler = signal.getsignal(signal.SIGALRM)
+            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+            try:
+                if state == "handler":
+                    signal.signal(signal.SIGALRM, handler)
+                elif state == "active":
+                    signal.setitimer(signal.ITIMER_REAL, 10)
+                else:
+                    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+                    signal.raise_signal(signal.SIGALRM)
+                before_handler = signal.getsignal(signal.SIGALRM)
+                before_mask = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+                with self.subTest(state=state), patch.object(stack.urllib.request, "urlopen") as opening:
+                    with self.assertRaisesRegex(RuntimeError, "unowned, unblocked SIGALRM"):
+                        self.wait_for("native", "http://127.0.0.1:1", 1)
+                    opening.assert_not_called()
+                    self.assertEqual(signal.getsignal(signal.SIGALRM), before_handler)
+                    self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, set()), before_mask)
+                    if state == "active":
+                        self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[0], 9)
+                    if state == "blocked-pending":
+                        self.assertIn(signal.SIGALRM, signal.sigpending())
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                if signal.SIGALRM in signal.sigpending():
+                    signal.sigwait({signal.SIGALRM})
+                signal.signal(signal.SIGALRM, old_handler)
+                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+
+    def test_deadline_restores_state_after_substantive_error_and_rejects_worker_thread(self):
+        with patch.object(stack.urllib.request, "urlopen", side_effect=ValueError("bad response")):
+            with self.assertRaisesRegex(ValueError, "bad response"):
+                self.wait_for("browser", "http://127.0.0.1:1", 1)
+        self.assertEqual(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+        errors = []
+
+        def from_thread():
+            try:
+                self.wait_for("native", "http://127.0.0.1:1", 1)
+            except RuntimeError as error:
+                errors.append(str(error))
+
+        worker = threading.Thread(target=from_thread)
+        worker.start()
+        worker.join(timeout=1)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, ["readiness requires the main thread of the Linux launcher"])
 
     def test_delayed_native_workflow_waits_for_output_init(self):
         unavailable = urllib.error.HTTPError("http://local", 503, "starting", Message(), None)

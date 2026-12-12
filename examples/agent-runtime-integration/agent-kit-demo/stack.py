@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
+import threading
 import time
+from types import FrameType
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -123,82 +128,145 @@ def terminal_preflight() -> tuple[list[str], dict[str, str], webbrowser.BaseBrow
     return [str(python), "-m", "claude_terminal"], environment, browser
 
 
+class _ReadinessExpired(Exception):
+    """Interrupt a whole wait without becoming a retryable socket error."""
+
+
+@contextmanager
+def readiness_deadline(timeout: float, message: str) -> Iterator[float]:
+    """Bound a synchronous Linux CLI wait with an otherwise unowned real timer.
+
+    An existing alarm, handler or blocked/pending signal belongs to its caller.
+    Refuse that state rather than compose timer lifetimes or restart settings.
+    """
+    if not sys.platform.startswith("linux") or threading.current_thread() is not threading.main_thread():
+        raise RuntimeError("readiness requires the main thread of the Linux launcher")
+    duration = max(0, min(timeout, 60))
+    if duration == 0:
+        raise TimeoutError(message)
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+    owned = False
+
+    def restore() -> None:
+        nonlocal owned
+        if owned:
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            if signal.SIGALRM in signal.sigpending():
+                signal.sigwait({signal.SIGALRM})
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            owned = False
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+
+    def expired(_number: int, _frame: FrameType | None) -> None:
+        # Restore here too if expiry interrupts normal context cleanup.
+        restore()
+        raise _ReadinessExpired
+
+    try:
+        try:
+            if (signal.SIGALRM in previous_mask or signal.SIGALRM in signal.sigpending()
+                    or signal.getsignal(signal.SIGALRM) != signal.SIG_DFL
+                    or signal.getitimer(signal.ITIMER_REAL) != (0, 0)):
+                raise RuntimeError("readiness needs an unowned, unblocked SIGALRM timer; run the launcher directly")
+            signal.signal(signal.SIGALRM, expired)
+            owned = True
+            deadline = time.monotonic() + duration
+            signal.setitimer(signal.ITIMER_REAL, duration)
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+            yield deadline
+        finally:
+            restore()
+    except _ReadinessExpired:
+        raise TimeoutError(message) from None
+
+
 def native_ready(base: str, session: str, run_id: str | None = None, *, timeout: float = 60) -> str:
     """Wait for actual native initialization without advancing the viewer's capture."""
-    # Reserve one socket read timeout so a record arriving near the deadline
-    # cannot extend the overall readiness wait past the 60 second budget.
-    deadline = time.monotonic() + max(0, min(timeout, 60) - 5)
     endpoint = base + "/demo/native/" + urllib.parse.quote(session, safe="") + "?from_offset=0"
     observed_run = run_id or None
-    while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(endpoint, timeout=min(5, max(0.01, deadline - time.monotonic()))) as stream:
-                while time.monotonic() < deadline:
-                    raw = stream.readline()
-                    if not raw:
-                        raise RuntimeError("native stream ended before initialization; inspect the owner outcome")
-                    if not raw.endswith(b"\n"):
-                        raise RuntimeError("incomplete native readiness record")
-                    row = json.loads(raw)
-                    if not isinstance(row, dict) or not isinstance(row.get("record"), dict):
-                        raise RuntimeError("native stream has no initialization: " + str(row))
-                    record = row["record"]
-                    if record.get("workflow_id") != session or not record.get("run_id"):
-                        raise RuntimeError("native readiness record belongs to another session")
-                    if observed_run is not None and record["run_id"] != observed_run:
-                        raise RuntimeError("native readiness record belongs to another run")
-                    observed_run = record["run_id"]
-                    message = json.loads(record["message_json"])
-                    if (record.get("kind") == "output" and isinstance(message, dict)
-                            and message.get("type") == "system" and message.get("subtype") == "init"):
-                        return observed_run
-        except urllib.error.HTTPError as error:
-            if error.code != 503:
-                raise
-            error.close()
-        except TimeoutError:
-            pass
-        remaining = deadline - time.monotonic()
-        if remaining > 0:
-            time.sleep(min(0.5, remaining))
-    raise TimeoutError("native initialization was not observed within 60 seconds; reconnect with the same --session")
+    failure = "native initialization was not observed within 60 seconds; reconnect with the same --session"
+    with readiness_deadline(timeout, failure) as deadline:
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(endpoint, timeout=min(5, max(0.01, deadline - time.monotonic()))) as stream:
+                    while time.monotonic() < deadline:
+                        raw = stream.readline()
+                        if not raw:
+                            raise RuntimeError("native stream ended before initialization; inspect the owner outcome")
+                        if not raw.endswith(b"\n"):
+                            raise RuntimeError("incomplete native readiness record")
+                        row = json.loads(raw)
+                        if not isinstance(row, dict) or not isinstance(row.get("record"), dict):
+                            raise RuntimeError("native stream has no initialization: " + str(row))
+                        record = row["record"]
+                        if record.get("workflow_id") != session or not record.get("run_id"):
+                            raise RuntimeError("native readiness record belongs to another session")
+                        if observed_run is not None and record["run_id"] != observed_run:
+                            raise RuntimeError("native readiness record belongs to another run")
+                        observed_run = record["run_id"]
+                        message = json.loads(record["message_json"])
+                        if (record.get("kind") == "output" and isinstance(message, dict)
+                                and message.get("type") == "system" and message.get("subtype") == "init"):
+                            if time.monotonic() >= deadline:
+                                break
+                            return observed_run
+            except urllib.error.HTTPError as error:
+                if error.code != 503:
+                    raise
+                error.close()
+            except urllib.error.URLError as error:
+                if not isinstance(error.reason, TimeoutError):
+                    raise
+            except TimeoutError:
+                pass
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.5, remaining))
+    raise TimeoutError(failure)
 
 
 def browser_ready(base: str, session: str, launch_id: str, run_id: str,
                   opener: subprocess.Popen, *, timeout: float = 60) -> dict:
     """Require a fresh stock page observation for this exact native execution."""
-    deadline = time.monotonic() + min(timeout, 60)
     endpoint = (base + "/demo/browser-ready/" + urllib.parse.quote(session, safe="")
                 + "?" + urllib.parse.urlencode({"launch_id": launch_id}))
-    while time.monotonic() < deadline:
-        status = opener.poll()
-        if status is not None and status != 0:
-            raise RuntimeError(f"browser opener exited {status}; inspect the browser opener log and configure BROWSER")
-        try:
-            with urllib.request.urlopen(endpoint, timeout=min(5, max(0.01, deadline - time.monotonic()))) as response:
-                value = json.load(response)
-            if not isinstance(value, dict) or value.get("session_id") != session or value.get("launch_id") != launch_id:
-                raise RuntimeError("browser observation belongs to another session or launch attempt")
-            if value.get("ready") is True:
-                if value.get("run_id") != run_id:
-                    raise RuntimeError("browser observation belongs to another native run")
-                if value.get("mode") not in ("stream-attached", "closed-page-observed"):
-                    raise RuntimeError("unsupported browser observation mode")
-                status = opener.poll()
-                if status is not None and status != 0:
-                    raise RuntimeError(f"browser opener exited {status}; inspect the browser opener log and configure BROWSER")
-                return value
-        except urllib.error.HTTPError as error:
-            if error.code != 503:
-                raise
-            error.close()
-        except TimeoutError:
-            pass
-        remaining = deadline - time.monotonic()
-        if remaining > 0:
-            time.sleep(min(0.5, remaining))
-    raise TimeoutError("stock browser page was not observed within 60 seconds; inspect the browser opener log, "
-                       "configure BROWSER and reconnect with the same --session")
+    failure = ("stock browser page was not observed within 60 seconds; inspect the browser opener log, "
+               "configure BROWSER and reconnect with the same --session")
+    with readiness_deadline(timeout, failure) as deadline:
+        while time.monotonic() < deadline:
+            status = opener.poll()
+            if status is not None and status != 0:
+                raise RuntimeError(f"browser opener exited {status}; inspect the browser opener log and configure BROWSER")
+            try:
+                with urllib.request.urlopen(endpoint, timeout=min(5, max(0.01, deadline - time.monotonic()))) as response:
+                    value = json.load(response)
+                if not isinstance(value, dict) or value.get("session_id") != session or value.get("launch_id") != launch_id:
+                    raise RuntimeError("browser observation belongs to another session or launch attempt")
+                if value.get("ready") is True:
+                    if value.get("run_id") != run_id:
+                        raise RuntimeError("browser observation belongs to another native run")
+                    if value.get("mode") not in ("stream-attached", "closed-page-observed"):
+                        raise RuntimeError("unsupported browser observation mode")
+                    status = opener.poll()
+                    if status is not None and status != 0:
+                        raise RuntimeError(f"browser opener exited {status}; inspect the browser opener log and configure BROWSER")
+                    if time.monotonic() >= deadline:
+                        break
+                    return value
+            except urllib.error.HTTPError as error:
+                if error.code != 503:
+                    raise
+                error.close()
+            except urllib.error.URLError as error:
+                if not isinstance(error.reason, TimeoutError):
+                    raise
+            except TimeoutError:
+                pass
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.5, remaining))
+    raise TimeoutError(failure)
 
 
 def demo(output: Path, fixture: str, session: str | None = None) -> None:
