@@ -15,6 +15,7 @@ export function project(snapshot, {jobId='',now=Date.now()/1000,replay=false,onl
     ['sdk-in','target','left',178,'SDK transport'],['sdk-out','source','right',178,'SDK transport'],
     ['records-in','target','right',208,'records'],['records-out','source','left',208,'records'],
     ['observation-in','target','top',0,'records'],['observation-out','source','bottom',0,'records'],
+    ['owner-in','target','bottom',0,'control'],['owner-out','source','top',0,'control'],
   ];
   function add(item,title,subtitle,x,y,{group=false,parentId}={}) {
     if (!item) return null;
@@ -83,7 +84,7 @@ export function project(snapshot, {jobId='',now=Date.now()/1000,replay=false,onl
   route(consoleNode,stream,'observation-out','observation-in','NDJSON source open',{
     sustained:!!streamRaw,receivedAt:recordAt,
     reference:'The observer currently holds this console.py native NDJSON response open. This proves the observation channel, not the guest attachment'});
-  route(workflow,temporal,'control-out','control-in','owner state read',{
+  route(workflow,temporal,'owner-out','owner-in','owner state read',{
     receivedAt:snapshot.sources?.application==='connected'?latest('application','sessions reconciled'):0,
     reference:'Current admitted owner state returned by /api/sessions. This is a received observation, not an asserted persistent RPC channel'});
   return {nodes,edges,job,jobs,byId};

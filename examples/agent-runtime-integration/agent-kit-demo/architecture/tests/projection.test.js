@@ -46,6 +46,18 @@ test('quiet proven channels stay thin while unsupported potential routes never a
   assert.ok(!graph.edges.some(e=>e.target==='model'||e.source==='model'));
 });
 
+test('owner observation uses the clear vertical gap instead of crossing the destination card',()=>{
+  const graph=project(sample(),{now:100});
+  const edge=graph.edges.find(e=>e.source==='workflow'&&e.target==='temporal');
+  assert.ok(edge);
+  const source=graph.nodes.find(n=>n.id===edge.source),target=graph.nodes.find(n=>n.id===edge.target);
+  assert.equal(source.data.ports.find(p=>p.id===edge.sourceHandle).side,'top');
+  assert.equal(target.data.ports.find(p=>p.id===edge.targetHandle).side,'bottom');
+  assert.equal(source.position.x,target.position.x);
+  const targetHeight=Number(target.style.match(/height:(\d+)px/)[1]);
+  assert.ok(source.position.y>target.position.y+targetHeight);
+});
+
 test('source close and exec termination remove connections rather than retain ended state',()=>{
   const snapshot=sample();snapshot.nodes.find(n=>n.id==='stream').source_open=false;
   snapshot.nodes.find(n=>n.id==='stream').status='source-ended';
