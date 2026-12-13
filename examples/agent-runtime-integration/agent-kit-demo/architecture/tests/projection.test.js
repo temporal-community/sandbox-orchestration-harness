@@ -1,6 +1,15 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {parse} from 'svelte/compiler';
 import {project} from '../src/projection.js';
+
+const appSource=readFileSync(new URL('../src/App.svelte',import.meta.url),'utf8');
+const appScript=parse(appSource).instance.content.body;
+const graphExpression=appScript.flatMap(n=>n.declarations??[]).find(n=>n.id?.name==='graph').init.arguments[0];
+// Execute the actual reactive caller without requiring a browser DOM or duplicating its clock choice.
+const appGraph=new Function('project','snapshot','jobId','now','replay','replayIndex','connection',
+  `return ${appSource.slice(graphExpression.start,graphExpression.end)}`);
 
 function sample() {
   const services=['console','temporal','go-worker','python-worker','model'].map(service=>({id:service,kind:'container',service,label:'opaque-container-id',status:'running'}));
@@ -74,4 +83,58 @@ test('source receipt lights only observed paths and replay suppresses animation'
   assert.ok(graph.edges.filter(e=>e.animated).every(e=>e.data.receivedAt===100));
   assert.ok(project(sample(),{now:100,replay:true}).edges.every(e=>!e.animated));
   assert.equal(project(sample(),{online:false}).nodes.length,0);
+});
+
+test('actual App caller uses the selected recorded time and keeps live time independent',()=>{
+  const first=sample();first.events[0].observed_at=90;
+  first.nodes.find(n=>n.id==='stream').last_record_at=90;
+  const rows=[{event:{observed_at:90},snapshot:first},{event:{observed_at:100},snapshot:sample()}];
+  for(const index of [0,1]) {
+    const graph=appGraph(project,rows[index].snapshot,'',10000,rows,index,'recorded replay');
+    assert.ok(graph.edges.some(e=>e.data.label==='owner API read'));
+    assert.ok(graph.edges.some(e=>e.data.label==='owner state read'));
+    assert.ok(graph.edges.filter(e=>e.data.state==='receiving').every(e=>e.data.receivedAt===rows[index].event.observed_at));
+    assert.ok(graph.edges.every(e=>!e.animated));
+  }
+  assert.deepEqual(appGraph(project,sample(),'',110,null,0,'live'),project(sample(),{now:110}));
+});
+
+test('actual replay loader refuses records without a finite observation time',async()=>{
+  const loader=appScript.find(n=>n.type==='FunctionDeclaration'&&n.id.name==='loadReplay');
+  const run=new Function('event',`return (async()=>{let replay=null,replayIndex=0,snapshot=null,connection='',error='',jobId='';
+    ${appSource.slice(loader.start,loader.end)};await loadReplay(event);return {replay,error};})()`);
+  for(const event of [{},{observed_at:null},{observed_at:'100'}]) {
+    const result=await run({target:{files:[{text:async()=>JSON.stringify({event,snapshot:sample()})}]}});
+    assert.equal(result.replay,null);assert.match(result.error,/observation times/);
+  }
+  const result=await run({target:{files:[{text:async()=>JSON.stringify({event:{observed_at:100},snapshot:sample()})}]}});
+  assert.equal(result.error,'');assert.equal(result.replay.length,1);
+});
+
+test('Docker-only discovery retains observed actors without inventing an owner or native source',()=>{
+  const snapshot=sample();snapshot.sources.application='disconnected: HTTP Error 500';
+  snapshot.nodes=snapshot.nodes.filter(n=>!['workflow','stream'].includes(n.id)&&n.kind!=='workflow');
+  const before=structuredClone(snapshot),graph=project(snapshot,{now:100});
+  assert.equal(graph.job.id,'sandbox');assert.equal(graph.job.kind,'sandbox');
+  for(const id of ['sandbox','process','exec']) assert.ok(graph.nodes.some(n=>n.id===id));
+  assert.ok(!graph.nodes.some(n=>n.data.kind==='workflow'||n.id==='stream'));
+  assert.deepEqual(graph.edges.map(e=>e.data.label),['SDK exec running']);
+  assert.deepEqual(snapshot,before);
+  snapshot.nodes.find(n=>n.id==='sandbox').status='absent at reconciliation';
+  const absent=project(snapshot,{now:100});
+  assert.ok(!absent.nodes.some(n=>['sandbox','process','exec'].includes(n.id)));
+  assert.ok(absent.byId.has('sandbox'));
+});
+
+test('Docker focus beats stale owner discovery, respects selection, then joins recovered owner facts',()=>{
+  const snapshot=sample();snapshot.nodes=snapshot.nodes.filter(n=>n.id!=='workflow');
+  snapshot.nodes.find(n=>n.id==='old').closed=false;
+  snapshot.sources.application='disconnected: HTTP Error 500';
+  assert.equal(project(snapshot,{now:100}).job.job_id,'job');
+  const selected=project(snapshot,{now:100,jobId:'old-job'});
+  assert.equal(selected.job.job_id,'old-job');assert.ok(!selected.nodes.some(n=>n.data.kind==='workflow'));
+  snapshot.sources.application='connected';snapshot.nodes.push(sample().nodes.find(n=>n.id==='workflow'));
+  const recovered=project(snapshot,{now:100});
+  assert.equal(recovered.job.kind,'workflow');assert.equal(recovered.jobs.filter(n=>n.job_id==='job').length,1);
+  assert.ok(recovered.nodes.some(n=>n.id==='workflow'));
 });

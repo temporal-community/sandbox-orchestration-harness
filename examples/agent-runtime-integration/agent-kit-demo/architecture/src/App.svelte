@@ -11,7 +11,7 @@
   let replay = $state(null), replayIndex = $state(0), playing = $state(false), now = $state(Date.now()/1000);
   let nodes = $state([]), edges = $state([]), error = $state('');
   const nodeTypes = {resource:ResourceNode};
-  const graph = $derived(project(snapshot,{jobId,now,replay:!!replay,online:connection==='live'||!!replay}));
+  const graph = $derived(project(snapshot,{jobId,now:replay?replay[replayIndex].event.observed_at:now,replay:!!replay,online:connection==='live'||!!replay}));
   const frameSignature = $derived(nodes.length ? `${graph.job?.job_id ?? 'services'}:${drawer}:${!!replay}` : '');
   $effect(() => {nodes=graph.nodes;edges=graph.edges;});
   onMount(() => {
@@ -29,7 +29,7 @@
     const file=event.target.files?.[0];if (!file) return;
     try {
       const rows=(await file.text()).trim().split('\n').map(line=>JSON.parse(line));
-      if (!rows.length || rows.some(r=>!Array.isArray(r.snapshot?.nodes))) throw Error('Expected observer JSONL snapshots');
+      if (!rows.length || rows.some(r=>!Array.isArray(r.snapshot?.nodes)||!Number.isFinite(r.event?.observed_at))) throw Error('Expected observer JSONL snapshots with observation times');
       replay=rows;replayIndex=0;snapshot=rows[0].snapshot;connection='recorded replay';error='';jobId='';
     } catch(e) {error=e.message;}
   }
@@ -42,8 +42,8 @@
   <a href={snapshot.console_url || 'http://127.0.0.1:18031'} target="_blank" rel="noreferrer">Agent Kit ↗</a>
 </header>
 <nav aria-label="Architecture controls">
-  <label>Job <select bind:value={jobId}><option value="">Active / most recent job</option>{#each graph.jobs as job}<option value={job.job_id}>{job.label} · {job.job_id.slice(0,8)}</option>{/each}</select></label>
-  {#if graph.job}<span class="job-state">{graph.job.execution_status}</span>{:else}<span class="quiet">Start a job in Agent Kit to observe its sandbox and Claude process.</span>{/if}
+  <label>Job <select bind:value={jobId}><option value="">Active / most recent job</option>{#each graph.jobs as job}<option value={job.job_id}>{job.kind==='workflow'?job.label:'Docker-observed job'} · {job.job_id.slice(0,8)}</option>{/each}</select></label>
+  {#if graph.job}<span class="job-state">{graph.job.kind==='workflow'?(snapshot.sources.application==='connected'?graph.job.execution_status:'Owner state unavailable'):'Docker observed · owner state unavailable'}</span>{:else}<span class="quiet">Start a job in Agent Kit to observe its sandbox and Claude process.</span>{/if}
   <div class="nav-end"><label class="file-button">Replay JSONL <input type="file" accept=".jsonl" onchange={loadReplay}/></label><button class:pressed={drawer} onclick={()=>drawer=!drawer}>Evidence & history</button></div>
 </nav>
 {#if replay}<div class="replay-bar"><button onclick={()=>playing=!playing}>{playing?'Pause':'Play'}</button><input aria-label="Replay position" type="range" min="0" max={replay.length-1} bind:value={replayIndex} oninput={()=>snapshot=replay[replayIndex].snapshot}/><span>{Number(replayIndex)+1} / {replay.length}</span><button onclick={live}>Return to live</button></div>{/if}
@@ -67,4 +67,4 @@
     <details><summary>Observed events</summary>{#each snapshot.events.slice(-50).reverse() as event}<details><summary><time>{new Date(event.observed_at*1000).toLocaleTimeString()}</time> {event.source}: {event.action.split(':')[0]}</summary><pre>{JSON.stringify(event,null,2)}</pre></details>{/each}</details>
   </aside>{/if}
 </main>
-<footer><span>Sustained observation channel <i class="observed"></i></span><span>Receiving source data <i class="recent"></i></span><span class="footer-note">No channel evidence means no connector. Transport observations are not packet capture.</span></footer>
+<footer><span>Sustained observation channel <i class="observed"></i></span><span>Receiving source data <i class="recent"></i></span><span>Temporal service <i class="service-role"></i></span><span>Temporal SDK worker <i class="worker-role"></i></span><span class="footer-note">No channel evidence means no connector. Transport observations are not packet capture.</span></footer>

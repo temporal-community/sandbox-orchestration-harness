@@ -1,13 +1,19 @@
 /** Render observed current state. Historical resources stay in the evidence snapshot. */
 export function project(snapshot, {jobId='',now=Date.now()/1000,replay=false,online=true}={}) {
   const raw=snapshot.nodes;
-  const jobs=raw.filter(n=>n.kind==='workflow').sort((a,b)=>b.created_at-a.created_at);
-  const job=jobs.find(n=>n.job_id===jobId)??jobs.find(n=>!n.closed)??jobs[0];
+  const absent=n=>/destroy|absent/.test(n?.status??'');
+  const stopped=n=>absent(n)||/no longer|exited|dead|exec_die|exec ended|source-ended|^die$|^stop$|^kill$/.test(n?.status??'');
+  const workflows=raw.filter(n=>n.kind==='workflow').sort((a,b)=>b.created_at-a.created_at);
+  const sandboxJobs=[...new Map(raw.filter(n=>n.kind==='sandbox').map(n=>[n.job_id,n])).values()]
+    .filter(n=>!workflows.some(owner=>owner.job_id===n.job_id));
+  const jobs=[...workflows,...sandboxJobs];
+  const observedSandbox=raw.findLast(n=>n.kind==='sandbox'&&!stopped(n))??raw.findLast(n=>n.kind==='sandbox'&&!absent(n));
+  const ownerAvailable=snapshot.sources?.application==='connected';
+  const job=jobs.find(n=>n.job_id===jobId)??(ownerAvailable?workflows.find(n=>!n.closed):null)
+    ??jobs.find(n=>n.job_id===observedSandbox?.job_id)??workflows[0];
   const byId=new Map(raw.map(n=>[n.id,n]));
   const nodes=[],edges=[];
   if (!online) return {nodes,edges,job,jobs,byId};
-  const absent=n=>/destroy|absent/.test(n?.status??'');
-  const stopped=n=>absent(n)||/no longer|exited|dead|exec_die|exec ended|source-ended|^die$|^stop$|^kill$/.test(n?.status??'');
   const members=raw.filter(n=>n.job_id&&n.job_id===job?.job_id);
   const ports=[
     ['dispatch-in','target','left',118,'dispatch'],['dispatch-out','source','right',118,'dispatch'],
@@ -29,7 +35,7 @@ export function project(snapshot, {jobId='',now=Date.now()/1000,replay=false,onl
     return add(raw.findLast(n=>n.kind==='container'&&n.service===name&&!absent(n)),title,subtitle,x,y);
   }
   const consoleNode=service('console','Agent Kit Console & API','Web Service',0,220);
-  const temporal=service('temporal','Durable Execution','Temporal Server',300,220);
+  const temporal=service('temporal','Temporal Server','Durable Execution',300,220);
   const go=service('go-worker','Sandbox Lifecycle Owner','Go Worker',600,20);
   const python=service('python-worker','Agent Kit Application','Python Worker',600,390);
   service('model','Mock Model Endpoint','Model Service',1620,220);
@@ -42,7 +48,7 @@ export function project(snapshot, {jobId='',now=Date.now()/1000,replay=false,onl
   const connection=add(execRaw,'Native Connection','SDK Transport',30,150,{parentId:sandbox?.id});
   const streamRaw=members.find(n=>n.kind==='transport'&&n.source_open===true&&!/source-ended|disconnected|incomplete/.test(n.status));
   const stream=add(streamRaw,'Native Record Delivery','Workflow Stream Client',0,680);
-  const workflow=job&&!job.closed?add(job,'Job Execution','Owner Workflow',300,680):null;
+  const workflow=job?.kind==='workflow'&&ownerAvailable&&!job.closed?add(job,'Job Execution','Owner Workflow',300,680):null;
   const recordAt=streamRaw?.last_record_at??0;
   const fresh=at=>at>now-0.8;
   const latest=(source,action,id)=>Math.max(0,...snapshot.events.filter(e=>e.source===source&&
@@ -56,7 +62,7 @@ export function project(snapshot, {jobId='',now=Date.now()/1000,replay=false,onl
       sourceHandle:out,targetHandle:input,type:'default',ariaLabel:label,animated:receiving&&!replay,
       markerEnd:{type:'arrowclosed',color:tone,width:15,height:15},selectable:false,interactionWidth:0,
       style:`stroke:${tone};stroke-width:${receiving?2.5:1.1}`,
-      labelStyle:`fill:${tone};font-size:10px`,labelBgStyle:{fill:'#141419',fillOpacity:0.96},labelBgPadding:[5,4],
+      labelStyle:`fill:${tone};font-size:14px`,labelBgStyle:{fill:'#141419',fillOpacity:0.96},labelBgPadding:[5,4],
       data:{label,state:receiving?'receiving':'sustained',reference,receivedAt,sustained}});
     for(const [node,id] of [[source,out],[target,input]]) {
       const port=node.data.ports.find(p=>p.id===id);if(port){port.used=true;port.tone=tone;}
