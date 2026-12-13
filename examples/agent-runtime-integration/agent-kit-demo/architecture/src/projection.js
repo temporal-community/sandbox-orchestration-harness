@@ -7,10 +7,18 @@ export function project(snapshot, {jobId='',now=Date.now()/1000,replay=false,onl
   const sandboxJobs=[...new Map(raw.filter(n=>n.kind==='sandbox').map(n=>[n.job_id,n])).values()]
     .filter(n=>!workflows.some(owner=>owner.job_id===n.job_id));
   const jobs=[...workflows,...sandboxJobs];
-  const observedSandbox=raw.findLast(n=>n.kind==='sandbox'&&!stopped(n))??raw.findLast(n=>n.kind==='sandbox'&&!absent(n));
+  const presentSandboxes=raw.filter(n=>n.kind==='sandbox'&&!absent(n));
+  const focusTime=n=>{
+    if(n.kind==='workflow') return n.created_at??0;
+    const created=presentSandboxes.filter(s=>s.job_id===n.job_id)
+      .map(s=>typeof s.container_created_at==='string'?Date.parse(s.container_created_at):NaN);
+    // Old recordings have no Docker creation time: show present facts without claiming their age.
+    return created.every(Number.isFinite)?Math.max(...created)/1000:Infinity;
+  };
+  const current=jobs.filter(n=>(n.kind==='workflow'&&!n.closed)||presentSandboxes.some(s=>s.job_id===n.job_id))
+    .sort((a,b)=>focusTime(b)-focusTime(a));
   const ownerAvailable=snapshot.sources?.application==='connected';
-  const job=jobs.find(n=>n.job_id===jobId)??(ownerAvailable?workflows.find(n=>!n.closed):null)
-    ??jobs.find(n=>n.job_id===observedSandbox?.job_id)??workflows[0];
+  const job=jobs.find(n=>n.job_id===jobId)??current[0]??workflows[0];
   const byId=new Map(raw.map(n=>[n.id,n]));
   const nodes=[],edges=[];
   if (!online) return {nodes,edges,job,jobs,byId};

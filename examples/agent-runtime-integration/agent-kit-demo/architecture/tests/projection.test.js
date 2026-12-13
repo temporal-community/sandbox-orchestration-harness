@@ -129,12 +129,42 @@ test('Docker-only discovery retains observed actors without inventing an owner o
 test('Docker focus beats stale owner discovery, respects selection, then joins recovered owner facts',()=>{
   const snapshot=sample();snapshot.nodes=snapshot.nodes.filter(n=>n.id!=='workflow');
   snapshot.nodes.find(n=>n.id==='old').closed=false;
-  snapshot.sources.application='disconnected: HTTP Error 500';
-  assert.equal(project(snapshot,{now:100}).job.job_id,'job');
-  const selected=project(snapshot,{now:100,jobId:'old-job'});
-  assert.equal(selected.job.job_id,'old-job');assert.ok(!selected.nodes.some(n=>n.data.kind==='workflow'));
+  for(const state of ['connected','disconnected: HTTP Error 500']) {
+    snapshot.sources.application=state;
+    const current=appGraph(project,snapshot,'',100,null,0,'live');
+    assert.equal(current.job.job_id,'job');
+    for(const id of ['sandbox','process','exec']) assert.ok(current.nodes.some(n=>n.id===id));
+    assert.ok(!current.nodes.some(n=>n.data.kind==='workflow'));
+    const selected=appGraph(project,snapshot,'old-job',100,null,0,'live');
+    assert.equal(selected.job.job_id,'old-job');
+    assert.equal(selected.nodes.some(n=>n.data.kind==='workflow'),state==='connected');
+  }
   snapshot.sources.application='connected';snapshot.nodes.push(sample().nodes.find(n=>n.id==='workflow'));
   const recovered=project(snapshot,{now:100});
   assert.equal(recovered.job.kind,'workflow');assert.equal(recovered.jobs.filter(n=>n.job_id==='job').length,1);
   assert.ok(recovered.nodes.some(n=>n.id==='workflow'));
+});
+
+test('actual App focus uses Docker creation and owner admission facts rather than insertion order',()=>{
+  const snapshot=sample();snapshot.nodes=snapshot.nodes.filter(n=>n.kind!=='workflow'&&n.id!=='stream');
+  snapshot.nodes.find(n=>n.id==='sandbox').container_created_at='1970-01-01T00:01:40.123456789Z';
+  snapshot.nodes.unshift({id:'newer-sandbox',kind:'sandbox',job_id:'newer-job',status:'running',container_created_at:'1970-01-01T00:03:20.123456789Z'});
+  const render=(jobId='')=>appGraph(project,snapshot,jobId,300,null,0,'live');
+  assert.equal(render().job.job_id,'newer-job');
+  snapshot.nodes.reverse();assert.equal(render().job.job_id,'newer-job');
+  assert.equal(render('job').job.job_id,'job');
+  assert.ok(!render().nodes.some(n=>n.data.kind==='workflow'||n.id==='stream'));
+  snapshot.nodes.push({id:'later-owner',kind:'workflow',job_id:'later-job',created_at:250,closed:false});
+  assert.equal(render().job.job_id,'later-job');
+  snapshot.nodes.find(n=>n.id==='later-owner').closed=true;
+  snapshot.nodes.push({id:'matching-owner',kind:'workflow',job_id:'newer-job',created_at:190,closed:false});
+  assert.equal(render().job.id,'matching-owner');
+  assert.equal(render('job').job.job_id,'job');
+  snapshot.nodes.find(n=>n.id==='matching-owner').closed=true;
+  assert.ok(render().nodes.some(n=>n.id==='newer-sandbox'));
+  assert.ok(!render().nodes.some(n=>n.id==='matching-owner'));
+  snapshot.nodes.find(n=>n.id==='newer-sandbox').status='absent at reconciliation';
+  assert.equal(render().job.job_id,'job');
+  snapshot.nodes.find(n=>n.id==='sandbox').status='destroy observed';
+  assert.ok(render().nodes.every(n=>n.data.kind==='container'));
 });

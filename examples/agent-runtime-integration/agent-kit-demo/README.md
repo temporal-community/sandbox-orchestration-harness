@@ -226,7 +226,7 @@ python3 architecture/observer.py --project "$AGENT_KIT_PROJECT" --console-url ht
   --port 18032 --record /tmp/agent-kit-console/architecture.jsonl
 ```
 
-Open http://127.0.0.1:18032. This host observer reads Docker and application events; it does not allocate compute or control jobs. It is separate from the stock Agent Kit console. Its legend distinguishes configured routes, observed activity, network membership and ended connections. Network membership alone does not establish packet traffic. Stop it with Ctrl+C after owner cleanup.
+Open http://127.0.0.1:18032. This host observer reads Docker and application events; it does not allocate compute or control jobs. It is separate from the stock Agent Kit console. Its legend distinguishes sustained observation channels, receiving source data, Temporal services and Temporal SDK workers. Configured potential routes and ended connections are absent from the live graph; network membership and past observations remain in evidence and history. Network membership alone does not establish packet traffic. Stop it with Ctrl+C after owner cleanup.
 
 ### Safe shutdown and interrupted services
 

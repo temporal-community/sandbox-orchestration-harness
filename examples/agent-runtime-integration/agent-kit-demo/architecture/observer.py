@@ -160,6 +160,7 @@ class Observer:
                             info["State"].get("Health", {}).get("Status", info["State"]["Status"]),
                             job_id=job, container_id=identity, service=labels.get("com.docker.compose.service", ""),
                             image=info["Config"]["Image"], pid=info["State"].get("Pid"), source="Docker inspect",
+                            container_created_at=info.get("Created"),
                             mounts=[{"source": m["Source"], "destination": m["Destination"], "rw": m["RW"]} for m in info.get("Mounts", [])])
                         for name, network in info["NetworkSettings"]["Networks"].items():
                             if name in admitted:

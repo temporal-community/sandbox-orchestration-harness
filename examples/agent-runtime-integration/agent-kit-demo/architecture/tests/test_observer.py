@@ -32,7 +32,7 @@ class ObserverTests(unittest.TestCase):
         def read(path):
             if path == "/networks": return []
             if path == "/containers/json?all=1": return [{"Id": "abc", "Labels": labels, "NetworkSettings": {"Networks": networks}}]
-            if path == "/containers/abc/json": return {"Name": "/job", "Config": {"Labels": labels, "Image": "image"},
+            if path == "/containers/abc/json": return {"Name": "/job", "Created": "2026-12-12T23:33:47.935462246Z", "Config": {"Labels": labels, "Image": "image"},
                 "State": {"Status": "running", "Running": True}, "NetworkSettings": {"Networks": networks}}
             if "/top?" in path: return {"Processes": []}
             if path == "/exec/def/json": return detail
@@ -42,6 +42,7 @@ class ObserverTests(unittest.TestCase):
             with patch.object(observer, "read_docker", side_effect=read), patch.object(module.time, "sleep", side_effect=StopLoop):
                 with self.assertRaises(StopLoop): observer.reconcile()
             self.assertIs(observer.nodes["exec:def"]["exec_running"], expected)
+            self.assertEqual(observer.nodes["abc"]["container_created_at"], "2026-12-12T23:33:47.935462246Z")
 
     def reconcile_once(self, observer, rows=(), inspect=None):
         """Supply one successful Docker snapshot without a real socket or loop."""
