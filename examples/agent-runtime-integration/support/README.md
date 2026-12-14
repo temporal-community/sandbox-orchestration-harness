@@ -62,7 +62,7 @@ After installation, `python -m native_runtime_support.claude_transcript` exposes
 
 `render_message` owns the mapping. `record_message` writes and flushes the native JSON value and its rendered text to caller-owned streams. JSON values are preserved; native wire whitespace is not. CLI stderr and input protocol writes are outside this output reader. The file paths, permissions and process lifetime belong to the caller. I/O errors propagate. There is no cursor, duplicate suppression, terminal control emulation or new agent loop in this module. Captures can include prompts, tool arguments, file content and other workload data.
 
-The Agent Kit demo records messages in its existing `HarnessTransport.read_messages` loop before Agent Kit converts them. It yields each original record unchanged. Compose writes separate files per native launch under `jobs/<job-id>/native/`: `<launch-id>.jsonl` and `<launch-id>.txt`. Both files use mode 0600. In the host diagnostic path, the default root is `/tmp/agent-kit-native-output/jobs/`. The fixed demo does not use this capture adapter.
+The Agent Kit demo captures native input and parsed output with its separate observation policy before Agent Kit maps output messages. Its canonical local capture is `telemetry/capture.sqlite3` under the deployment output directory. The console serves admitted execution records through its versioned native endpoint. The passive terminal saves received envelopes under `observers/` for reconnect and offline replay. The [demo experiment](../agent-kit-demo/EXPERIMENT.md#claude-terminal-emulation-boundary) defines capture policies, delivery and recovery limits. The fixed demo does not use this observer.
 
 Run the focused standard-library checks from this directory:
 
@@ -83,7 +83,7 @@ PYTHONPATH=. .terminal-venv/bin/python -m claude_terminal --help
 PYTHONPATH=. .terminal-venv/bin/python -m unittest discover -s claude_terminal/tests -v
 ```
 
-Keep `claude_terminal/`, its locked requirements and this environment on disk. The [Agent Kit README](../agent-kit-demo/README.md#optional-terminal-observation-prototype) supplies startup, both fixtures, attachment, reconnect, saved replay and safe shutdown commands. Source records arrive through a separate typed topic on the existing admitted Agent Kit Workflow Stream. This observer has no allocation or job control operation.
+Keep `claude_terminal/`, its locked requirements and this environment on disk for host diagnostics. The packaged demo uses a separate terminal container. The [Agent Kit README](../agent-kit-demo/README.md#optional-terminal-observation-prototype) supplies startup, both fixtures, attachment, reconnect, saved replay and safe shutdown commands. The packaged observer selects canonical `capture-v1` records from the admitted native HTTP endpoint. The legacy source retains the typed Workflow Stream mirror used by required observation. Both sources retain raw offsets and recognize identical observations by native record identity; conflicting identity reuse remains an error. This observer has no allocation or job control operation.
 
 The observer targets supplied content and a layout close to pinned Claude Code 2.1.301. It displays native text, exposed thinking, final JSON, concise tools and nested activity. Ctrl+O opens original details; P opens protocol records. Unknown versions report an error. Exact native chrome, animation and arbitrary future versions are not qualified. The plain adapter remains an independent diagnostic path.
 

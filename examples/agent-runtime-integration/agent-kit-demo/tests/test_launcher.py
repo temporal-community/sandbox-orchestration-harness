@@ -320,10 +320,12 @@ class LauncherTests(unittest.TestCase):
         api.assert_any_call(output, "/api/sessions", data={"agent_workflow_type": "complex", "session_id": self.identity})
         self.assertEqual(api.call_count, 2)
         browser.open.assert_not_called()
-        ready.assert_called_once_with("http://127.0.0.1:12345", self.session, "child-run")
+        ready.assert_called_once_with("http://127.0.0.1:12345", self.session, "child-run", source="capture-v1")
         command = execute.call_args.args[1]
         self.assertEqual(command[command.index("--session") + 1], self.session)
-        self.assertEqual(command[command.index("--capture") + 1], receipt["capture"])
+        self.assertEqual(command[command.index("--capture") + 1], "/observers/" + Path(receipt["capture"]).name)
+        self.assertEqual(command[command.index("--url") + 1], "http://console:8000")
+        self.assertIn("--compose-console", command)
         self.assertEqual(receipt["state"], "views-ready")
         self.assertEqual(receipt["browser_observation"], self.observation())
         self.assertEqual(receipt["native_run_id"], "child-run")
@@ -375,6 +377,124 @@ class LauncherTests(unittest.TestCase):
             with patch.object(stack.webbrowser, "get", side_effect=stack.webbrowser.Error("missing opener")):
                 with self.assertRaisesRegex(RuntimeError, "BROWSER"):
                     stack.terminal_preflight()
+
+    def test_packaged_preflight_does_not_require_host_renderer_or_start_execution(self):
+        with ExitStack() as contexts:
+            contexts.enter_context(patch.object(stack.sys.stdin, "isatty", return_value=True))
+            contexts.enter_context(patch.object(stack.sys.stdout, "isatty", return_value=True))
+            contexts.enter_context(patch.dict(os.environ, {"DISPLAY": ":synthetic"}))
+            contexts.enter_context(patch.object(stack.os, "get_terminal_size", return_value=os.terminal_size((80, 24))))
+            contexts.enter_context(patch.object(stack.shutil, "which", return_value="/usr/bin/docker"))
+            checking = contexts.enter_context(patch.object(stack.subprocess, "run", return_value=SimpleNamespace(returncode=0, stderr="")))
+            contexts.enter_context(patch.object(stack.webbrowser, "get", return_value=SimpleNamespace(name="chromium")))
+            host_files = contexts.enter_context(patch.object(Path, "is_file", side_effect=AssertionError("host renderer access")))
+            output = Path("/prepared")
+            command, _, _ = stack.terminal_preflight(output)
+        self.assertEqual(command, ["/usr/bin/docker", *stack.compose(output)[1:], "run", "--rm", "--no-deps", "terminal"])
+        self.assertIn("-T", checking.call_args.args[0])
+        self.assertIn("--entrypoint", checking.call_args.args[0])
+        self.assertNotIn("up", checking.call_args.args[0])
+        host_files.assert_not_called()
+
+    def test_capture_readiness_checks_source_before_skipping_status(self):
+        status = {"source": "capture-v1", "workflow_id": self.session, "run_id": "child-run",
+                  "state": "capture-status", "capture_state": "open"}
+        record = json.loads(self.record())
+        body = json.dumps(status).encode() + b"\n" + json.dumps({**status, **record, "state": "record"}).encode() + b"\n"
+        with patch.object(stack.urllib.request, "urlopen", return_value=io.BytesIO(body)) as opening:
+            self.assertEqual(stack.native_ready("http://127.0.0.1:1", self.session, "child-run", source="capture-v1"), "child-run")
+        self.assertIn("source=capture-v1", opening.call_args.args[0])
+        for change in ({"source": "legacy"}, {"run_id": "wrong-run"}, {"workflow_id": "wrong-session"}):
+            with self.subTest(change=change), patch.object(stack.urllib.request, "urlopen",
+                    return_value=io.BytesIO((json.dumps({**status, **change}) + "\n").encode())):
+                with self.assertRaisesRegex(RuntimeError, "source or execution identity differs"):
+                    stack.native_ready("http://127.0.0.1:1", self.session, "child-run", source="capture-v1")
+
+    def test_down_drains_before_stopping_exact_passive_terminal_and_all_profiles(self):
+        with tempfile.TemporaryDirectory() as raw:
+            output = Path(raw)
+            (output / "deployment.json").write_text(json.dumps({"AGENT_KIT_PROJECT": "owned"}))
+            (output / "build-identity.json").write_text(json.dumps({"terminal_image": "sha256:terminal"}))
+            identity = "a" * 64
+            container = {"Id": identity, "Image": "sha256:terminal", "Config": {"Labels": {
+                "com.docker.compose.project": "owned", "com.docker.compose.service": "terminal"}}}
+            events = []
+
+            def command(args, **kwargs):
+                events.append(args)
+                if "inspect" in args:
+                    return json.dumps([container])
+                if "label=com.docker.compose.service=terminal" in args:
+                    return identity
+                return ""
+
+            with patch.object(stack, "request", side_effect=lambda *a, **k: events.append("drain") or {
+                    "settled": [{"job_id": self.identity}]}), patch.object(stack, "run", side_effect=command):
+                stack.down(output)
+            self.assertEqual(events[0], "drain")
+            stopped = events.index([*stack.DOCKER, "stop", identity])
+            teardown = events.index([*stack.compose(output), "--profile", "observers", "down"])
+            self.assertLess(stopped, teardown)
+            self.assertTrue(any("name=^/agent-kit-job-" + self.identity + "$" in event for event in events))
+
+    def test_down_accepts_concurrent_autoremoval_only_after_proven_absence(self):
+        for failed_operation in ("stop", "rm"):
+            for disappears in (True, False):
+                with self.subTest(operation=failed_operation, disappears=disappears), tempfile.TemporaryDirectory() as raw:
+                    output = Path(raw)
+                    (output / "deployment.json").write_text(json.dumps({"AGENT_KIT_PROJECT": "owned"}))
+                    (output / "build-identity.json").write_text(json.dumps({"terminal_image": "sha256:terminal"}))
+                    identity = "a" * 64
+                    container = {"Id": identity, "Image": "sha256:terminal", "Config": {"Labels": {
+                        "com.docker.compose.project": "owned", "com.docker.compose.service": "terminal"}}}
+                    calls = []
+                    failed = False
+
+                    def command(args, **kwargs):
+                        nonlocal failed
+                        calls.append(args)
+                        if "inspect" in args:
+                            return json.dumps([container])
+                        if "label=com.docker.compose.service=terminal" in args:
+                            return identity
+                        if failed_operation in args:
+                            failed = True
+                            raise stack.subprocess.CalledProcessError(1, args, stderr="No such container")
+                        if "id=" + identity in args:
+                            return "" if failed and disappears else identity
+                        return ""
+
+                    with patch.object(stack, "request", return_value={"settled": []}), \
+                            patch.object(stack, "run", side_effect=command):
+                        if disappears:
+                            stack.down(output)
+                        else:
+                            with self.assertRaises(stack.subprocess.CalledProcessError):
+                                stack.down(output)
+                    self.assertEqual(any("down" in args for args in calls), disappears)
+
+    def test_down_refuses_foreign_terminal_before_any_container_stop(self):
+        with tempfile.TemporaryDirectory() as raw:
+            output = Path(raw)
+            (output / "deployment.json").write_text(json.dumps({"AGENT_KIT_PROJECT": "owned"}))
+            (output / "build-identity.json").write_text(json.dumps({"terminal_image": "sha256:terminal"}))
+            for change in ({"Image": "sha256:wrong"}, {"Config": {"Labels": {
+                    "com.docker.compose.project": "foreign", "com.docker.compose.service": "terminal"}}}):
+                container = {"Id": "a" * 64, "Image": "sha256:terminal", "Config": {"Labels": {
+                    "com.docker.compose.project": "owned", "com.docker.compose.service": "terminal"}}, **change}
+                calls = []
+
+                def command(args, **kwargs):
+                    calls.append(args)
+                    if "inspect" in args:
+                        return json.dumps([container])
+                    return "a" * 64 if "label=com.docker.compose.service=terminal" in args else ""
+
+                with self.subTest(change=change), patch.object(stack, "request", return_value={"settled": []}), \
+                        patch.object(stack, "run", side_effect=command):
+                    with self.assertRaisesRegex(RuntimeError, "ownership differs"):
+                        stack.down(output)
+                self.assertFalse(any("stop" in args or "down" in args for args in calls))
 
 
 if __name__ == "__main__":

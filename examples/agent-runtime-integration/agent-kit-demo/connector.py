@@ -10,6 +10,13 @@ import os
 from pathlib import Path
 import shutil
 import uuid
+import logging
+from temporalio import activity
+from native_observer import NativeRecord
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from native_capture import CaptureService
 
 from claude_agent_sdk import CLIConnectionError, Transport
 from temporalio.claude_agent_sdk import (
@@ -21,7 +28,6 @@ from temporalio.claude_agent_sdk import (
 
 from native_runtime_support.contracts import JobBinding as RuntimeBinding, ControlOperation, Launch, Status, Stop, GuardObservation
 from native_runtime_support import docker as runtime
-from native_runtime_support.claude_transcript import record_message
 from native_runtime_support.docker import METADATA, DOCKER, PYTHON, encoded
 
 
@@ -65,9 +71,14 @@ async def admit(binding: Binding) -> None:
 class HarnessTransport(Transport):
     """Delegate native protocol operations and independently confirm remote stop."""
 
-    def __init__(self, delegate: Transport, binding: Binding, launch_id: str) -> None:
+    def __init__(self, delegate: Transport, binding: Binding, launch_id: str, capture_service: CaptureService | None = None) -> None:
         """Retain one admitted launch while the SDK owns local process synchronization."""
         self.delegate, self.binding, self.launch_id = delegate, binding, launch_id
+        self.capture_service = capture_service
+        self.input_sequence = 0
+        self.results = 0
+        self.read_ended = False
+        self.identity = None
 
     async def connect(self) -> None:
         """Delegate native transport initialization to its SDK owner."""
@@ -80,34 +91,54 @@ class HarnessTransport(Transport):
     async def write(self, data: str) -> None:
         """Use the SDK's serialized write and closed-input checks."""
         await self.delegate.write(data)
+        service = self.capture_service
+        if service is not None and service.policy != "disabled":
+            try:
+                info = activity.info()
+                if info.workflow_id is None or info.workflow_run_id is None:
+                    raise ValueError("native input capture requires an exact Workflow run")
+                self.identity = (info.workflow_id, info.workflow_run_id)
+                # The SDK writes newline-delimited JSON, including control traffic.
+                for line in data.splitlines():
+                    value = json.loads(line)
+                    if value.get("type") == "user":
+                        self.input_sequence += 1
+                        await service.capture(NativeRecord("input", *self.identity,
+                            self.launch_id + ":input", self.input_sequence, "null", line))
+            except Exception:
+                if service.policy == "required":
+                    raise
+                if self.identity:
+                    service.degraded(*self.identity)
+                logging.getLogger(__name__).exception("optional native input capture failed")
 
     async def end_input(self) -> None:
         """Delegate retry/concurrent-safe input closure to the SDK."""
         await self.delegate.end_input()
 
     async def read_messages(self) -> AsyncIterator[Output]:
-        """Retain native output before Agent Kit mapping, then yield it unchanged."""
-        directory = Path(os.environ.get("AGENT_KIT_OUTPUT", "/tmp/agent-kit-native-output")) / "jobs" / self.binding.job_id / "native"
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        raw_path = directory / f"{self.launch_id}.jsonl"
-        text_path = directory / f"{self.launch_id}.txt"
-        with raw_path.open("a", encoding="utf-8") as raw, text_path.open("a", encoding="utf-8") as transcript:
-            raw_path.chmod(0o600)
-            text_path.chmod(0o600)
-            async for message in self.delegate.read_messages():
-                record_message(message, raw, transcript)
-                yield message
+        """Yield original output without archive or renderer I/O."""
+        async for message in self.delegate.read_messages():
+            if message.get("type") == "result" and not message.get("is_error", False):
+                self.results += 1
+            yield message
+        self.read_ended = True
 
     async def close(self) -> None:
         """Close communication and require the remote process stop acknowledgement."""
+        closed = False
         try:
             await self.delegate.close()
+            closed = True
         finally:
             observed = await control(self.binding, "stop-and-observe", expected_launch_id=self.launch_id)
             try:
                 runtime.stopped(self.binding, self.launch_id, observed)
             except RuntimeError as error:
                 raise CLIConnectionError(str(error)) from error
+            if self.capture_service is not None and self.identity:
+                await self.capture_service.finish(*self.identity,
+                    closed and self.read_ended and self.input_sequence > 0 and self.results == self.input_sequence)
 
 
 class HarnessConnector(Connector):
@@ -134,4 +165,6 @@ class HarnessConnector(Connector):
                   encoded(Launch(binding, launch_id, request.args))],
             env={}, max_buffer_size=request.max_buffer_size,
         ))
-        return HarnessTransport(delegate, binding, launch_id)
+        return HarnessTransport(delegate, binding, launch_id, self.capture_service)
+    def __init__(self, capture_service: CaptureService | None = None) -> None:
+        self.capture_service = capture_service

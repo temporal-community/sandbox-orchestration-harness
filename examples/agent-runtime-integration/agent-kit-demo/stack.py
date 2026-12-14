@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import subprocess
 import sys
 import threading
@@ -43,13 +44,17 @@ def compose(output: Path) -> list[str]:
     return [*DOCKER, "compose", "--env-file", str(output / "compose.env"), "-f", str(ROOT / "compose.yaml")]
 
 
-def prepare(output: Path, port: int) -> None:
+def prepare(output: Path, port: int, architecture_port: int = 18032, telemetry_policy: str = "durable") -> None:
     """Build immutable source packages and create a fresh output/project identity."""
     if not output.is_absolute() or any(char in str(output) for char in "\n\r,$'\" "):
         raise ValueError("output must be an absolute daemon-visible path without spaces or Compose interpolation characters")
     output.mkdir(parents=True, exist_ok=False)
     project = "ak-" + uuid.uuid4().hex[:12]
-    for name in ("jobs", "payloads", "temporal"):
+    if not (1 <= port <= 65535 and 1 <= architecture_port <= 65535) or port == architecture_port:
+        raise ValueError("console and architecture ports must be distinct valid TCP ports")
+    if telemetry_policy not in ("disabled", "best-effort", "durable", "required"):
+        raise ValueError("unknown native telemetry policy")
+    for name in ("jobs", "payloads", "temporal", "observers", "telemetry"):
         (output / name).mkdir()
     (output / "temporal").chmod(0o777)
     (output / "payloads/deployment-id").write_text(project + "\n")
@@ -59,16 +64,23 @@ def prepare(output: Path, port: int) -> None:
     runtime = json.loads((ROOT / ".build/runtime.json").read_text())
     values = {"AGENT_KIT_PROJECT": project, "AGENT_KIT_OUTPUT": str(output), "AGENT_KIT_PORT": str(port),
               "AGENT_KIT_SERVICE_IMAGE": "agent-kit-services:" + project,
+              "AGENT_KIT_TERMINAL_IMAGE": "agent-kit-terminal:" + project,
+              "AGENT_KIT_ARCHITECTURE_IMAGE": "agent-kit-architecture:" + project,
+              "AGENT_KIT_ARCHITECTURE_PORT": str(architecture_port),
+              "AGENT_KIT_NATIVE_TELEMETRY_POLICY": telemetry_policy,
+              "AGENT_KIT_UID": str(os.getuid()), "AGENT_KIT_GID": str(os.getgid()),
               "NATIVE_DEMO_IMAGE": runtime["image"], "NATIVE_DEMO_PACKAGE": runtime["package"]}
     (output / "compose.env").write_text("".join(f"{key}={value}\n" for key, value in values.items()))
     (output / "compose.env").chmod(0o600)
     (output / "deployment.json").write_text(json.dumps({**values, "runtime": runtime}, indent=2) + "\n")
     run([*compose(output), "config"], log=output / "compose-config.yaml")
-    run([*compose(output), "build", "console"], log=output / "compose-build.log")
+    run([*compose(output), "build", "console", "terminal", "architecture"], log=output / "compose-build.log")
     identity = {"service_image": json.loads(run([*DOCKER, "image", "inspect", values["AGENT_KIT_SERVICE_IMAGE"]]))[0]["Id"],
                 "go_worker_sha256": hashlib.sha256((ROOT / ".build/go-worker").read_bytes()).hexdigest(),
                 "web_lock_sha256": hashlib.sha256((ROOT / "requirements-web.txt").read_bytes()).hexdigest(),
-                "compose_sha256": hashlib.sha256((ROOT / "compose.yaml").read_bytes()).hexdigest()}
+                "compose_sha256": hashlib.sha256((ROOT / "compose.yaml").read_bytes()).hexdigest(),
+                "terminal_image": json.loads(run([*DOCKER, "image", "inspect", values["AGENT_KIT_TERMINAL_IMAGE"]]))[0]["Id"],
+                "architecture_image": json.loads(run([*DOCKER, "image", "inspect", values["AGENT_KIT_ARCHITECTURE_IMAGE"]]))[0]["Id"]}
     (output / "build-identity.json").write_text(json.dumps(identity, indent=2) + "\n")
     print(json.dumps(values, indent=2))
 
@@ -94,11 +106,36 @@ def down(output: Path) -> None:
         if remaining:
             raise RuntimeError(f"owned job container remains for {identity}; control services stay available")
     run([*compose(output), "logs", "--no-color"], log=output / "services.log")
-    run([*compose(output), "down"])
+    project = deployment["AGENT_KIT_PROJECT"]
+    terminal_ids = run([*DOCKER, "ps", "-aq", "--no-trunc",
+                        "--filter", "label=com.docker.compose.project=" + project,
+                        "--filter", "label=com.docker.compose.service=terminal"])
+    if terminal_ids:
+        expected = json.loads((output / "build-identity.json").read_text())["terminal_image"]
+        terminals = json.loads(run([*DOCKER, "inspect", *terminal_ids.splitlines()]))
+        for container in terminals:
+            labels = container["Config"].get("Labels") or {}
+            if (labels.get("com.docker.compose.project") != project
+                    or labels.get("com.docker.compose.service") != "terminal"
+                    or container["Image"] != expected):
+                raise RuntimeError("terminal ownership differs; control services stay available")
+        for container in terminals:
+            identity = container["Id"]
+            try:
+                run([*DOCKER, "stop", identity])
+                if run([*DOCKER, "ps", "-aq", "--filter", "id=" + identity]):
+                    run([*DOCKER, "rm", identity])
+            except subprocess.CalledProcessError:
+                # Docker AutoRemove can finish between the exact-ID operations.
+                if run([*DOCKER, "ps", "-aq", "--filter", "id=" + identity]):
+                    raise
+    run([*compose(output), "--profile", "observers", "down"])
+    if run([*DOCKER, "ps", "-aq", "--filter", "label=com.docker.compose.project=" + project]):
+        raise RuntimeError("deployment containers remain after shutdown; inspect retained service logs")
     print(f"Stopped {deployment['AGENT_KIT_PROJECT']}; retained {output}")
 
 
-def terminal_preflight() -> tuple[list[str], dict[str, str], webbrowser.BaseBrowser]:
+def terminal_preflight(output: Path | None = None) -> tuple[list[str], dict[str, str], webbrowser.BaseBrowser]:
     """Check the optional viewer and current desktop before admitting any work."""
     if not sys.platform.startswith("linux") or not sys.stdin.isatty() or not sys.stdout.isatty():
         raise RuntimeError("demo requires an interactive Linux terminal; run it directly in a terminal")
@@ -107,6 +144,26 @@ def terminal_preflight() -> tuple[list[str], dict[str, str], webbrowser.BaseBrow
     size = os.get_terminal_size(sys.stdout.fileno())
     if size.columns < 20 or size.lines < 7:
         raise RuntimeError("demo terminal must provide at least 20 columns and 7 rows")
+    if output is not None:
+        environment = dict(os.environ)
+        docker = shutil.which(DOCKER[0])
+        if docker is None:
+            raise RuntimeError("Docker CLI is required for the packaged terminal observer")
+        command = [docker, *compose(output)[1:], "run", "--rm", "--no-deps", "terminal"]
+        check = subprocess.run([docker, *compose(output)[1:], "run", "--rm", "--no-deps", "-T",
+                                "--entrypoint", "python", "terminal", "-c",
+                                "import curses; import claude_terminal.__main__; curses.setupterm(); "
+                                "assert curses.tigetnum('colors') >= 8, 'terminal needs color support'"],
+                               env=environment, capture_output=True, text=True, timeout=30)
+        if check.returncode:
+            raise RuntimeError("container terminal preflight failed: " + check.stderr.strip())
+        try:
+            browser = webbrowser.get()
+        except webbrowser.Error as error:
+            raise RuntimeError("no graphical browser opener is available; configure BROWSER") from error
+        if browser.name in ("www-browser", "links", "elinks", "lynx", "w3m"):
+            raise RuntimeError("demo requires a graphical browser opener; configure BROWSER")
+        return command, environment, browser
     support = ROOT.parent / "support"
     python = support / ".terminal-venv/bin/python"
     if not python.is_file() or not os.access(python, os.X_OK):
@@ -181,9 +238,13 @@ def readiness_deadline(timeout: float, message: str) -> Iterator[float]:
         raise TimeoutError(message) from None
 
 
-def native_ready(base: str, session: str, run_id: str | None = None, *, timeout: float = 60) -> str:
+def native_ready(base: str, session: str, run_id: str | None = None, *, timeout: float = 60, source: str = "legacy") -> str:
     """Wait for actual native initialization without advancing the viewer's capture."""
     endpoint = base + "/demo/native/" + urllib.parse.quote(session, safe="") + "?from_offset=0"
+    if source not in ("legacy", "capture-v1"):
+        raise ValueError("unsupported native readiness source")
+    if source != "legacy":
+        endpoint += "&source=" + source
     observed_run = run_id or None
     failure = "native initialization was not observed within 60 seconds; reconnect with the same --session"
     with readiness_deadline(timeout, failure) as deadline:
@@ -197,6 +258,14 @@ def native_ready(base: str, session: str, run_id: str | None = None, *, timeout:
                         if not raw.endswith(b"\n"):
                             raise RuntimeError("incomplete native readiness record")
                         row = json.loads(raw)
+                        if source == "capture-v1":
+                            if (not isinstance(row, dict) or row.get("source") != source
+                                    or row.get("workflow_id") != session or not row.get("run_id")
+                                    or observed_run is not None and row["run_id"] != observed_run):
+                                raise RuntimeError("native readiness source or execution identity differs")
+                            observed_run = row["run_id"]
+                            if row.get("state") == "capture-status":
+                                continue
                         if not isinstance(row, dict) or not isinstance(row.get("record"), dict):
                             raise RuntimeError("native stream has no initialization: " + str(row))
                         record = row["record"]
@@ -272,7 +341,7 @@ def browser_ready(base: str, session: str, launch_id: str, run_id: str,
 def demo(output: Path, fixture: str, session: str | None = None) -> None:
     """Start the stock browser and passive terminal on one admitted child execution."""
     reconnect = session is not None
-    command, environment, _ = terminal_preflight()
+    command, environment, _ = terminal_preflight(output)
     deployment = json.loads((output / "deployment.json").read_text())
     base = f"http://127.0.0.1:{deployment['AGENT_KIT_PORT']}"
     print(run([*compose(output), "up", "-d", "--wait", "--wait-timeout", "150"]))
@@ -289,7 +358,8 @@ def demo(output: Path, fixture: str, session: str | None = None) -> None:
     browser_url = base + "/?" + urllib.parse.urlencode({"s": session, "demo_launch": launch_id})
     opener_log = observers / (identity + "-browser-" + launch_id + ".log")
     opener_command = [sys.executable, "-m", "webbrowser", "-n", browser_url]
-    command += ["--url", base, "--session", session, "--capture", str(capture)]
+    command += ["--compose-console", "--source", "capture-v1", "--url", "http://console:8000", "--session", session,
+                "--capture", "/observers/" + capture.name]
     receipt = observers / (identity + "-launcher.json")
     details: dict = {"job_id": identity, "session": session, "fixture": fixture, "browser_url": browser_url,
                "launch_id": launch_id, "browser_opener_command": opener_command, "browser_opener_log": str(opener_log),
@@ -321,7 +391,7 @@ def demo(output: Path, fixture: str, session: str | None = None) -> None:
         details["state"] = "browser-open-requested"
         save()
         print(f"Browser open requested: {browser_url}\nWaiting for native initialization; receipt: {receipt}", flush=True)
-        native_run = native_ready(base, session, value.get("agent_run_id"))
+        native_run = native_ready(base, session, value.get("agent_run_id"), source="capture-v1")
         details["native_run_id"] = native_run
         details["state"] = "native-ready"
         save()
@@ -344,13 +414,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--port", type=int, default=18019)
+    parser.add_argument("--architecture-port", type=int, default=18032)
+    parser.add_argument("--telemetry-policy", choices=("disabled", "best-effort", "durable", "required"), default="durable")
     parser.add_argument("command", choices=("prepare", "up", "status", "logs", "orders", "lines", "down", "inspect", "demo"))
     parser.add_argument("--fixture", choices=("orders", "lines", "complex", "showcase"), default="orders")
     parser.add_argument("--session", help="reconnect demo to an existing admitted child workflow")
     args = parser.parse_args()
     output = args.output.absolute()
     if args.command == "prepare":
-        prepare(output, args.port)
+        prepare(output, args.port, args.architecture_port, args.telemetry_policy)
     elif args.command == "demo":
         demo(output, args.fixture, args.session)
     elif args.command == "up":

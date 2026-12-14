@@ -12,6 +12,7 @@
   let nodes = $state([]), edges = $state([]), error = $state('');
   const nodeTypes = {resource:ResourceNode};
   const graph = $derived(project(snapshot,{jobId,now:replay?replay[replayIndex].event.observed_at:now,replay:!!replay,online:connection==='live'||!!replay}));
+  const placement = $derived(graph.nodes.find(n=>n.id===selected?.id)?.data.placement);
   const frameSignature = $derived(nodes.length ? `${graph.job?.job_id ?? 'services'}:${drawer}:${!!replay}` : '');
   $effect(() => {nodes=graph.nodes;edges=graph.edges;});
   onMount(() => {
@@ -61,8 +62,18 @@
     <div class="drawer-title"><h2>Evidence & history</h2><button aria-label="Close evidence" onclick={()=>drawer=false}>×</button></div>
     <details open><summary>Connection meaning</summary><p>Green movement marks data just received from a source. Thin connections remain only while their source is proven open or the exact SDK transport exec is inspected running. When neither condition holds, the connection disappears. Configured potential routes are not drawn.</p><p>Network membership is not TCP traffic. Current guard attachment remains unexposed. Process cards come from Docker top snapshots. History below retains absent resources and past observations without presenting them as live state.</p></details>
     <h2>{selected ? 'Selected resource' : 'Inspect a resource'}</h2>
-    {#if selected}<pre>{JSON.stringify(snapshot.nodes.find(n=>n.id===selected.id)??selected,null,2)}</pre>{:else}<p>Select a role card for its full container, Workflow/run, process or source identity.</p>{/if}
+    {#if placement}<section class="placement-detail" aria-label="Source-defined isolation boundary">
+      <h3>{placement.boundary}</h3><p>Implementation roles, separate from observed process activity:</p>
+      <ul>{#each placement.roles as role}<li>{role}</li>{/each}</ul>
+      {#if placement.excluded.length}<p>Kept outside this job:</p><ul>{#each placement.excluded as role}<li>{role}</li>{/each}</ul>{/if}
+      <p>{placement.reference}</p>
+    </section>{/if}
+    {#if selected}<pre>{JSON.stringify(graph.byId.get(selected.id)??selected,null,2)}</pre>{:else}<p>Select a role card for its full container, Workflow/run, process or source identity.</p>{/if}
     <details><summary>Current relationships and sources</summary>{#each edges as edge}<details><summary>{edge.data.label} · {edge.data.state}</summary><p>{edge.data.reference}</p><pre>{JSON.stringify({source:edge.source,target:edge.target,sourcePort:edge.sourceHandle,targetPort:edge.targetHandle,...edge.data},null,2)}</pre></details>{/each}</details>
+    <details><summary>Temporal history metadata · Query unavailable</summary>
+      <p>These are server-recorded Activity lifecycle, received Signal and accepted Update facts. Logical ports do not prove packets, client attempts, sender identity, handler completion or every Activity retry. Queries do not enter history. Initial and recovered backfill never pulses.</p>
+      <pre>{JSON.stringify({sources:snapshot.primitive_sources??[],events:(snapshot.primitive_events??[]).filter(event=>event.job_id===graph.job?.job_id)},null,2)}</pre>
+    </details>
     <details><summary>All resources and retained history ({snapshot.nodes.length})</summary>{#each snapshot.nodes as item}<button class="history-row" onclick={()=>selected=item}>{item.service || item.kind} · {item.kind==='process'?item.label:item.status}</button>{/each}</details>
     <details><summary>Observed events</summary>{#each snapshot.events.slice(-50).reverse() as event}<details><summary><time>{new Date(event.observed_at*1000).toLocaleTimeString()}</time> {event.source}: {event.action.split(':')[0]}</summary><pre>{JSON.stringify(event,null,2)}</pre></details>{/each}</details>
   </aside>{/if}

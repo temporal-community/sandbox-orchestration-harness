@@ -1,7 +1,13 @@
 """Configure the same Python converter and local payload storage for every participant."""
 
+from __future__ import annotations
+
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from native_capture import CaptureService
 
 from temporalio.client import Client
 from temporal_agent_kit.ai_sdks.claude_agent_sdk import ClaudeAgentSDKPlugin
@@ -9,7 +15,7 @@ from temporal_agent_kit.plugin import AgentKitPlugin
 from temporal_agent_kit.utils.large_payload import local_payload_storage
 
 from connector import HarnessConnector
-from native_observer import NativeObserverHooks
+from native_observer import observer_hooks
 
 
 def settings() -> tuple[str, Path]:
@@ -31,11 +37,11 @@ def settings() -> tuple[str, Path]:
     return address, directory
 
 
-async def connect() -> Client:
+async def connect(capture_service: CaptureService | None = None) -> Client:
     """Connect only to local Temporal; share an explicit single-host payload directory."""
     address, directory = settings()
     storage = local_payload_storage(base_dir=directory)
     return await Client.connect(address, plugins=[
-        ClaudeAgentSDKPlugin(connector=HarnessConnector(), connection_hooks=NativeObserverHooks),
+        ClaudeAgentSDKPlugin(connector=HarnessConnector(capture_service), connection_hooks=observer_hooks(capture_service)),
         AgentKitPlugin(large_payload_offload=storage),
     ])

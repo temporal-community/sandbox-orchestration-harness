@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -99,7 +100,7 @@ def save(path: Path, value: dict) -> None:
     path.chmod(0o600)
 
 
-def collector(output: Path, config: dict) -> tuple[Path, dict]:
+def host_collector(output: Path, config: dict) -> tuple[Path, dict]:
     """Start or reuse the matching read-only observer before stack.demo runs."""
     directory = output / "observers"
     directory.mkdir(exist_ok=True)
@@ -141,7 +142,7 @@ def collector(output: Path, config: dict) -> tuple[Path, dict]:
     raise TimeoutError(f"Docker snapshot/events are not ready; inspect {state['log'] or receipt}. No job was admitted")
 
 
-def stop_observer(output: Path, config: dict) -> None:
+def stop_host_observer(output: Path, config: dict) -> None:
     """Stop only a retained matching process through a checked Linux pidfd."""
     receipt = output / "observers" / f"architecture-{config['port']}.json"
     state = json.loads(receipt.read_text())
@@ -168,6 +169,105 @@ def stop_observer(output: Path, config: dict) -> None:
     state["state"] = "observer-stopped"
     save(receipt, state)
     print("Stopped the architecture observer only; owner jobs and Compose services are unchanged")
+
+
+def container_identity(container_id: str, config: dict) -> dict:
+    """Inspect one immutable ID and validate its exact observer service binding."""
+    if not re.fullmatch(r"[a-f0-9]{64}", container_id):
+        raise RuntimeError("observer container identity must be an immutable Docker ID")
+    info, = json.loads(stack.run([*stack.DOCKER, "inspect", container_id]))
+    labels = info["Config"].get("Labels") or {}
+    arguments = info["Config"].get("Cmd") or []
+    ports = info["HostConfig"].get("PortBindings") or {}
+    if (info["Id"] != container_id or not info["State"]["Running"]
+            or labels.get("com.docker.compose.project") != config["project"]
+            or labels.get("com.docker.compose.service") != "architecture"
+            or not labels.get("com.docker.compose.config-hash")
+            or ports.get("8001/tcp") != [{"HostIp": "127.0.0.1", "HostPort": str(config["port"])}]):
+        raise RuntimeError("observer container project, service or port binding differs")
+    for flag, expected in (("--project", config["project"]), ("--console-url", config["console_url"]),
+                           ("--public-origin", config["url"]), ("--console-transport", "http://console:8000"),
+                           ("--listen", "0.0.0.0"), ("--port", "8001")):
+        if arguments.count(flag) != 1 or arguments.index(flag) + 1 >= len(arguments) or arguments[arguments.index(flag) + 1] != expected:
+            raise RuntimeError("observer container arguments differ from deployment")
+    digest = hashlib.sha256(json.dumps({"Config": info["Config"], "HostConfig": info["HostConfig"]},
+                                      sort_keys=True).encode()).hexdigest()
+    return {"kind": "container", "id": container_id, "image_id": info["Image"],
+            "project": config["project"], "config_hash": labels["com.docker.compose.config-hash"],
+            "configuration_sha256": digest}
+
+
+def collector(output: Path, config: dict) -> tuple[Path, dict]:
+    """Start only the Compose observer; retain authority over its immutable identity."""
+    directory = output / "observers"
+    directory.mkdir(exist_ok=True)
+    receipt = directory / f"architecture-{config['port']}.json"
+    previous = json.loads(receipt.read_text()) if receipt.is_file() else {}
+    value = probe(config)
+    state = {**config, "state": "collector-starting", "reused": value is not None,
+             "identity": None, "record": str(directory / "architecture-events.jsonl")}
+    environment = {**os.environ, "AGENT_KIT_ARCHITECTURE_PORT": str(config["port"])}
+    command = stack.compose(output)
+    if value is not None:
+        identity = previous.get("identity")
+        if identity:
+            if identity.get("kind") != "container":
+                raise RuntimeError("existing host observer must be stopped through its original owner")
+            if container_identity(identity["id"], config) != identity:
+                raise RuntimeError("retained observer container identity is stale")
+            if previous.get("observer_id") != value["observer"]["id"]:
+                raise RuntimeError("collector HTTP instance differs from retained container receipt")
+            state["identity"] = identity
+    else:
+        existing = stack.run([*command, "ps", "--all", "--quiet", "architecture"], environment=environment)
+        if existing:
+            raise RuntimeError("an unresponsive or stopped observer already exists; no container was adopted or stopped")
+        stack.run([*command, "up", "--detach", "--no-deps", "architecture"], environment=environment)
+        container_id = stack.run([*command, "ps", "--quiet", "architecture"], environment=environment)
+        state["identity"] = container_identity(container_id, config)
+    save(receipt, state)
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        try:
+            value = probe(config, timeout=min(1, max(0.01, deadline-time.monotonic())))
+        except RuntimeError as error:
+            cause = error.__cause__
+            if isinstance(cause, urllib.error.URLError):
+                cause = cause.reason
+            if state["reused"] or not state["identity"] or not isinstance(cause, ConnectionResetError):
+                raise
+            if container_identity(state["identity"]["id"], config) != state["identity"]:
+                raise RuntimeError("observer container identity changed during startup; no container was adopted or stopped") from error
+            value = None
+        if value and all(value.get("sources", {}).get(source) == "connected" for source in ("docker", "events")):
+            if state["identity"] and (value["observer"].get("hostname") not in (state["identity"]["id"], state["identity"]["id"][:12])
+                                      or value["observer"].get("public_origin") != config["url"]):
+                raise RuntimeError("collector HTTP source differs from retained container identity")
+            state.update(state="collector-ready", observer_id=value["observer"]["id"])
+            save(receipt, state)
+            return receipt, state
+        time.sleep(min(0.2, max(0, deadline-time.monotonic())))
+    raise TimeoutError(f"Docker snapshot/events are not ready; inspect {receipt}. No job was admitted")
+
+
+def stop_observer(output: Path, config: dict) -> None:
+    """Stop only the exact running container retained by this entry."""
+    receipt = output / "observers" / f"architecture-{config['port']}.json"
+    state = json.loads(receipt.read_text())
+    identity = state.get("identity")
+    if not identity:
+        raise RuntimeError("reused observer is not owned by this entry; stop it through its original owner")
+    if identity.get("kind") != "container":
+        return stop_host_observer(output, config)
+    if container_identity(identity["id"], config) != identity:
+        raise RuntimeError("retained observer container identity is stale; no container was stopped")
+    value = probe(config)
+    if not value or value["observer"]["id"] != state.get("observer_id"):
+        raise RuntimeError("collector HTTP instance differs from retained receipt; no container was stopped")
+    stack.run([*stack.DOCKER, "stop", "--time", "5", identity["id"]])
+    state["state"] = "observer-stopped"
+    save(receipt, state)
+    print("Stopped the architecture observer only; owner jobs and execution services are unchanged")
 
 
 def page_ready(config: dict, observer_id: str, launch_id: str, opener) -> dict:
@@ -198,8 +298,7 @@ def page_ready(config: dict, observer_id: str, launch_id: str, opener) -> dict:
 
 def demo(output: Path, fixture: str = "showcase", session: str | None = None, *, port: int = 18032) -> None:
     """Open the graph, then use the existing single-owner stock UI/terminal launcher."""
-    _, environment, _ = stack.terminal_preflight()
-    assets_ready()
+    _, environment, _ = stack.terminal_preflight(output)
     config = deployment(output, port)
     receipt, state = collector(output, config)
     opener_log = output / "observers" / f"architecture-{port}-browser.log"

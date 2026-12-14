@@ -26,6 +26,99 @@ def envelope(offset, message, *, session="native", connection="connection", kind
 class ClaudeTerminalTests(unittest.TestCase):
     """Exercise counterexamples that text-based or unscoped mapping loses."""
 
+    def test_capture_end_requires_the_exact_committed_tail(self):
+        record = {**envelope(0, {"type": "future"}), "source": "capture-v1",
+                  "workflow_id": "admitted", "run_id": "run"}
+        end = {"source": "capture-v1", "workflow_id": "admitted", "run_id": "run",
+               "state": "source-ended", "capture_state": "sealed", "mirror_state": "disabled", "gap": False}
+        for tail in (None, True, "1", -1, 0, 2):
+            with self.subTest(tail=tail):
+                transcript = Transcript()
+                transcript.accept(record)
+                boundary = dict(end) if tail is None else {**end, "next_offset": tail}
+                with self.assertRaisesRegex(ValueError, "capture end does not match the committed tail"):
+                    transcript.accept(boundary)
+                self.assertFalse(transcript.source_ended)
+        transcript = Transcript()
+        transcript.accept(record)
+        transcript.accept({**end, "next_offset": 1})
+        self.assertTrue(transcript.source_ended)
+
+    def test_legacy_observation_replay_preserves_global_offsets_and_distinct_content(self):
+        message = {"type": "assistant", "message": {"id": "first", "content": [{"type": "text", "text": "same"}]}}
+        first = envelope(2, message, sequence=1)
+        duplicate = {**first, "offset": 9}
+        second = envelope(14, {**message, "message": {**message["message"], "id": "second"}}, sequence=2)
+        saved = [first, duplicate]
+        resumed = Transcript()
+        for row in saved:
+            resumed.accept(json.loads(json.dumps(row)))
+        self.assertEqual(max(resumed.records) + 1, 10)
+        resumed.accept(second)
+        resumed.accept({"state": "source-ended", "workflow_id": "admitted", "run_id": "run"})
+        self.assertEqual(list(resumed.records), [2, 9, 14])
+        self.assertEqual([block.value["text"] for block in resumed.blocks.values()], ["same", "same"])
+        self.assertEqual(json.loads(resumed.protocol_json()), [first, duplicate, second])
+        self.assertTrue(resumed.source_ended)
+
+    def test_repeated_observations_reject_conflicts_and_malformed_sequences(self):
+        for source in ("legacy", "capture-v1"):
+            base = envelope(0, {"type": "future", "value": "original"})
+            if source == "capture-v1":
+                base.update(source=source, workflow_id="admitted", run_id="run")
+            for sequence, diagnostic in ((True, "sequence is incomplete"), (1.0, "sequence is incomplete"),
+                                         ("1", "sequence is incomplete"), (3, "sequence is incomplete")):
+                transcript = Transcript()
+                transcript.accept(base)
+                row = {**base, "offset": 1, "record": {**base["record"], "sequence": sequence}}
+                with self.subTest(source=source, sequence=sequence), self.assertRaisesRegex(ValueError, diagnostic):
+                    transcript.accept(row)
+            transcript = Transcript()
+            transcript.accept(base)
+            conflicting = {**base, "offset": 1, "record": {**base["record"], "message_json": '{"type":"changed"}'}}
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "conflicting native observation replay"):
+                transcript.accept(conflicting)
+
+    def test_same_offset_replay_validates_sequence_before_equality(self):
+        for source in ("legacy", "capture-v1"):
+            base = envelope(0, {"type": "future", "value": "original"})
+            if source == "capture-v1":
+                base.update(source=source, workflow_id="admitted", run_id="run")
+            for sequence in (True, 1.0, "1"):
+                with self.subTest(source=source, sequence=sequence):
+                    transcript = Transcript()
+                    transcript.accept(json.loads(json.dumps(base)))
+                    replay = json.loads(json.dumps(base))
+                    replay["record"]["sequence"] = sequence
+                    with self.assertRaisesRegex(ValueError, "native observation sequence is incomplete"):
+                        transcript.accept(replay)
+                    self.assertEqual(transcript.records, {0: base["record"]})
+                    self.assertEqual(transcript.sequences, {"connection": 1})
+                    transcript.accept(json.loads(json.dumps(base)))
+                    self.assertEqual(transcript.records, {0: base["record"]})
+
+    def test_capture_status_can_announce_a_later_tail_without_completing(self):
+        transcript = Transcript()
+        status = {"source": "capture-v1", "workflow_id": "admitted", "run_id": "run",
+                  "state": "capture-status", "capture_state": "sealed", "mirror_state": "disabled",
+                  "gap": False, "next_offset": 2}
+        transcript.accept(status)
+        self.assertFalse(transcript.source_ended)
+        for offset in range(2):
+            transcript.accept({**envelope(offset, {"type": "future"}), "source": "capture-v1",
+                               "workflow_id": "admitted", "run_id": "run"})
+        transcript.accept({**status, "state": "source-ended"})
+        self.assertTrue(transcript.source_ended)
+
+    def test_empty_sealed_capture_and_existing_mirror_states_remain_supported(self):
+        for mirror in ("disabled", "pending", "caught-up", "undeliverable"):
+            with self.subTest(mirror=mirror):
+                transcript = Transcript()
+                transcript.accept({"source": "capture-v1", "workflow_id": "admitted", "run_id": "run",
+                                   "state": "source-ended", "capture_state": "sealed", "mirror_state": mirror,
+                                   "gap": False, "next_offset": 0})
+                self.assertTrue(transcript.source_ended)
+
     def test_partial_and_final_share_native_block_but_identical_messages_do_not(self):
         transcript = Transcript()
         messages = [

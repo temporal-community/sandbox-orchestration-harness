@@ -45,14 +45,13 @@ class DemoTests(unittest.TestCase):
             self.assertTrue(args[0][-1].startswith(self.config["url"] + "/?architecture_launch="))
             self.assertTrue(kwargs["start_new_session"])
             return Mock(poll=Mock(return_value=0))
-        with patch.object(entry.stack, "terminal_preflight", side_effect=lambda: (order.append("preflight") or ([], {}, None))), \
-             patch.object(entry, "assets_ready", side_effect=lambda: order.append("assets")), \
+        with patch.object(entry.stack, "terminal_preflight", side_effect=lambda output: (order.append("preflight") or ([], {}, None))), \
              patch.object(entry, "collector", side_effect=collect), \
              patch.object(entry.subprocess, "Popen", side_effect=opened), \
              patch.object(entry, "page_ready", side_effect=lambda *args: (order.append("page-observed") or {"ready": True})), \
              patch.object(entry.stack, "demo", side_effect=lambda *args: order.append("parent-demo")) as parent:
             entry.demo(self.output, "lines", "agent-kit-existing-native")
-        self.assertEqual(order, ["preflight", "assets", "collector", "browser", "page-observed", "parent-demo"])
+        self.assertEqual(order, ["preflight", "collector", "browser", "page-observed", "parent-demo"])
         parent.assert_called_once_with(self.output, "lines", "agent-kit-existing-native")
         self.assertEqual(json.loads(self.receipt.read_text())["state"], "architecture-page-observed")
 
@@ -75,7 +74,7 @@ class DemoTests(unittest.TestCase):
         with patch.object(entry, "HERE", self.output), patch.object(entry.stack, "terminal_preflight", return_value=([], {}, None)), \
              patch.object(entry, "collector") as collector:
             with self.assertRaisesRegex(RuntimeError, "assets are incomplete"):
-                entry.demo(self.output)
+                entry.assets_ready()
         collector.assert_not_called()
 
     def test_foreign_port_is_refused_without_process_start(self):
@@ -130,7 +129,7 @@ class DemoTests(unittest.TestCase):
         with patch.object(entry, "probe", side_effect=[None, None, self.snapshot]), \
              patch.object(entry.subprocess, "Popen", return_value=Mock(pid=123)) as started, \
              patch.object(entry, "process_identity", side_effect=identity), patch.object(entry.time, "sleep"):
-            _, state = entry.collector(self.output, self.config)
+            _, state = entry.host_collector(self.output, self.config)
         self.assertFalse(state["reused"])
         self.assertEqual(state["state"], "collector-ready")
         self.assertTrue(started.call_args.kwargs["start_new_session"])
@@ -166,6 +165,123 @@ class DemoTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "not owned by this entry"):
                 entry.stop_observer(self.output, self.config)
         opened.assert_not_called()
+
+    def container_fixture(self):
+        identity = {"kind": "container", "id": "a" * 64, "project": "project", "image_id": "image",
+                    "config_hash": "config", "configuration_sha256": "configuration"}
+        snapshot = {**self.snapshot, "observer": {**self.snapshot["observer"],
+                    "hostname": identity["id"][:12], "public_origin": self.config["url"]}}
+        return identity, snapshot
+
+    def test_owned_new_collector_retries_only_reset_and_rechecks_native_identity(self):
+        identity, snapshot = self.container_fixture()
+        for failure in (ConnectionResetError("starting"), entry.urllib.error.URLError(ConnectionResetError("starting"))):
+            with self.subTest(failure=type(failure).__name__), \
+                 patch.object(entry.urllib.request, "urlopen", side_effect=[
+                     entry.urllib.error.URLError(ConnectionRefusedError()), failure,
+                     io.BytesIO(json.dumps(snapshot).encode())]) as opened, \
+                 patch.object(entry.stack, "run", side_effect=["", "", identity["id"]]) as run, \
+                 patch.object(entry, "container_identity", return_value=identity) as inspect, \
+                 patch.object(entry.time, "sleep"):
+                _, state = entry.collector(self.output, self.config)
+            self.assertEqual(state["state"], "collector-ready")
+            self.assertEqual(state["observer_id"], "observer")
+            self.assertFalse(state["reused"])
+            self.assertEqual(opened.call_count, 3)
+            self.assertEqual(inspect.call_count, 2)
+            self.assertEqual(run.call_args_list[1].args[0][-4:], ["up", "--detach", "--no-deps", "architecture"])
+
+    def test_reset_on_initial_unowned_port_is_not_retried_or_adopted(self):
+        with patch.object(entry.urllib.request, "urlopen", side_effect=ConnectionResetError("busy")) as opened, \
+             patch.object(entry.stack, "run") as run, patch.object(entry, "container_identity") as inspect:
+            with self.assertRaisesRegex(RuntimeError, "readable collector snapshot"):
+                entry.collector(self.output, self.config)
+        self.assertEqual(opened.call_count, 1)
+        run.assert_not_called()
+        inspect.assert_not_called()
+        self.assertFalse(self.receipt.exists())
+
+    def test_reset_on_reused_collector_does_not_gain_startup_retry(self):
+        identity, snapshot = self.container_fixture()
+        for owned in (False, True):
+            if owned:
+                self.receipt.write_text(json.dumps({**self.config, "identity": identity, "observer_id": "observer"}))
+            reset = RuntimeError("readable collector snapshot")
+            reset.__cause__ = ConnectionResetError("reset after reuse")
+            with self.subTest(owned=owned), patch.object(entry, "probe", side_effect=[snapshot, reset]) as probe, \
+                 patch.object(entry.stack, "run") as run, patch.object(entry.time, "sleep") as sleep, \
+                 patch.object(entry, "container_identity", return_value=identity) as inspect:
+                with self.assertRaisesRegex(RuntimeError, "readable collector snapshot"):
+                    entry.collector(self.output, self.config)
+            self.assertEqual(probe.call_count, 2)
+            self.assertEqual(inspect.call_count, 1 if owned else 0)
+            run.assert_not_called()
+            sleep.assert_not_called()
+
+    def test_owned_startup_foreign_invalid_and_old_sources_remain_immediate_errors(self):
+        identity, snapshot = self.container_fixture()
+        for bad, message in (({**snapshot, "project": "foreign"}, "another project or console"),
+                             ({**snapshot, "observer": {}}, "lacks page-observation capability")):
+            with self.subTest(message=message), patch.object(entry.urllib.request, "urlopen", side_effect=[
+                    entry.urllib.error.URLError(ConnectionRefusedError()), io.BytesIO(json.dumps(bad).encode())]) as opened, \
+                 patch.object(entry.stack, "run", side_effect=["", "", identity["id"]]), \
+                 patch.object(entry, "container_identity", return_value=identity) as inspect, \
+                 patch.object(entry.time, "sleep") as sleep:
+                with self.assertRaisesRegex(RuntimeError, message):
+                    entry.collector(self.output, self.config)
+            self.assertEqual(opened.call_count, 2)
+            self.assertEqual(inspect.call_count, 1)
+            sleep.assert_not_called()
+
+    def test_owned_reset_with_changed_native_identity_is_refused(self):
+        identity, _ = self.container_fixture()
+        reset = RuntimeError("readable collector snapshot")
+        reset.__cause__ = ConnectionResetError("starting")
+        with patch.object(entry, "probe", side_effect=[None, reset]), \
+             patch.object(entry.stack, "run", side_effect=["", "", identity["id"]]), \
+             patch.object(entry, "container_identity", side_effect=[identity, {**identity, "configuration_sha256": "changed"}]), \
+             patch.object(entry.time, "sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "identity changed during startup"):
+                entry.collector(self.output, self.config)
+        sleep.assert_not_called()
+
+    def test_owned_nonreset_read_failure_is_not_retried(self):
+        identity, _ = self.container_fixture()
+        for failure in (TimeoutError("unreachable"), io.BytesIO(b"invalid JSON")):
+            with self.subTest(failure=type(failure).__name__), patch.object(entry.urllib.request, "urlopen", side_effect=[
+                    entry.urllib.error.URLError(ConnectionRefusedError()), failure]) as opened, \
+                 patch.object(entry.stack, "run", side_effect=["", "", identity["id"]]), \
+                 patch.object(entry, "container_identity", return_value=identity) as inspect, \
+                 patch.object(entry.time, "sleep") as sleep:
+                with self.assertRaisesRegex(RuntimeError, "readable collector snapshot"):
+                    entry.collector(self.output, self.config)
+            self.assertEqual(opened.call_count, 2)
+            self.assertEqual(inspect.call_count, 1)
+            sleep.assert_not_called()
+
+    def test_owned_reset_does_not_extend_original_deadline(self):
+        identity, _ = self.container_fixture()
+        reset = RuntimeError("readable collector snapshot")
+        reset.__cause__ = ConnectionResetError("starting")
+        with patch.object(entry, "probe", side_effect=[None, reset]), \
+             patch.object(entry.stack, "run", side_effect=["", "", identity["id"]]), \
+             patch.object(entry, "container_identity", return_value=identity), \
+             patch.object(entry.time, "monotonic", side_effect=[0, 0, 0, 21, 21]), \
+             patch.object(entry.time, "sleep"):
+            with self.assertRaisesRegex(TimeoutError, "No job was admitted"):
+                entry.collector(self.output, self.config)
+        self.assertEqual(json.loads(self.receipt.read_text())["state"], "collector-starting")
+
+    def test_partial_receipt_is_not_adopted_after_interrupted_startup(self):
+        identity, snapshot = self.container_fixture()
+        original = {**self.config, "identity": identity, "state": "collector-starting"}
+        self.receipt.write_text(json.dumps(original))
+        with patch.object(entry, "probe", return_value=snapshot), \
+             patch.object(entry, "container_identity", return_value=identity), patch.object(entry.stack, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "HTTP instance differs"):
+                entry.collector(self.output, self.config)
+        self.assertEqual(json.loads(self.receipt.read_text()), original)
+        run.assert_not_called()
 
 
 if __name__ == "__main__":

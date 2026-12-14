@@ -63,15 +63,24 @@ class ServiceConfigTests(unittest.TestCase):
     def test_compose_socket_and_port_boundaries(self):
         config = yaml.safe_load((ROOT / "compose.yaml").read_text())
         services = config["services"]
-        self.assertEqual(set(services), {"temporal", "go-worker", "python-worker", "console", "model", "client"})
+        self.assertEqual(set(services), {"temporal", "go-worker", "python-worker", "console", "model", "client", "terminal", "architecture"})
         for name, service in services.items():
             sockets = [mount for mount in service.get("volumes", []) if "docker.sock" in json.dumps(mount)]
-            self.assertEqual(bool(sockets), name in ("go-worker", "python-worker"), name)
+            self.assertEqual(bool(sockets), name in ("go-worker", "python-worker", "architecture"), name)
             for port in service.get("ports", []):
                 self.assertTrue(port.startswith("127.0.0.1:"), name)
             self.assertFalse(any("KEY" in key or "TOKEN" in key for key in service.get("environment", {})), name)
         self.assertTrue(config["networks"]["native"]["internal"])
         self.assertFalse(services["console"].get("privileged", False))
+        for name in ("terminal", "architecture"):
+            self.assertEqual(services[name]["profiles"], ["observers"])
+            self.assertNotIn("depends_on", services[name])
+        self.assertNotIn("ports", services["terminal"])
+        self.assertTrue(services["terminal"]["stdin_open"])
+        self.assertTrue(services["terminal"]["tty"])
+        self.assertEqual(services["terminal"]["environment"]["TERM"], "xterm-256color")
+        self.assertEqual(len(services["terminal"]["volumes"]), 1)
+        self.assertEqual(services["terminal"]["volumes"][0]["target"], "/observers")
 
 
 if __name__ == "__main__":

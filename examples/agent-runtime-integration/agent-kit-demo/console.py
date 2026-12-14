@@ -26,6 +26,9 @@ import app as jobs
 from job import prepare
 from runtime import settings
 from native_observer import NATIVE_TOPIC, NativeRecord
+from native_capture import CaptureStore, SOURCE, capture_path, policy
+from primitive_history import history_batch
+import sqlite3
 
 FIXTURES = {"orders": "Order summary", "lines": "Line count", "complex": "Terminal qualification", "showcase": "Four minute synthetic reconciliation"}
 ROOT = Path(__file__).resolve().parent
@@ -172,6 +175,27 @@ def create_app() -> FastAPI:
         """Resolve the admitted child while exposing its owner's lifecycle."""
         return await session(directory(session_id))
 
+    @application.get("/demo/primitives/{session_id}")
+    async def primitives(session_id: str, role: str = "agent", after_event_id: int = Query(0, ge=0)):
+        """Read only bounded metadata from this admission's exact owner or child run."""
+        if role not in ("owner", "agent"):
+            raise HTTPException(422, "history role must be owner or agent")
+        state = await resolve(directory(session_id))
+        binding = (state.job_id, state.owner_workflow_id, state.owner_run_id,
+                   state.agent_workflow_id, state.agent_run_id)
+        workflow_id, run_id = (binding[1], binding[2]) if role == "owner" else (binding[3], binding[4])
+        if not run_id:
+            raise HTTPException(503, "admitted history run is not yet known")
+        try:
+            batch = await history_batch(upstream.state.temporal, workflow_id, run_id, after_event_id)
+        except (OSError, ValueError, TimeoutError, RPCError) as error:
+            raise HTTPException(503, "Temporal history metadata is unavailable") from error
+        confirmed = await resolve(directory(session_id))
+        if binding != (confirmed.job_id, confirmed.owner_workflow_id, confirmed.owner_run_id,
+                       confirmed.agent_workflow_id, confirmed.agent_run_id):
+            raise HTTPException(409, "admitted history identity changed during observation")
+        return {**batch.json(), "role": role, "job_id": state.job_id}
+
     @application.get("/api/workflow-status/{session_id}")
     async def workflow_status(session_id: str):
         """Keep a child idle event from closing an owner that still runs cleanup."""
@@ -200,12 +224,12 @@ def create_app() -> FastAPI:
                 "mode": row.get("mode") if ready else None}
 
     @application.get("/demo/native/{session_id}")
-    async def native_records(session_id: str, from_offset: int = Query(default=0, ge=0)):
+    async def native_records(session_id: str, from_offset: int = Query(default=0, ge=0), source: str = "workflow-stream-v1"):
         """Replay and follow original records from this admitted agent's exact run.
 
-        Offsets belong to the Workflow Stream's global log, not a display index
-        or the stock AgentClient root cursor. An observer disconnect has no owner
-        control effect. Errors end with an explicit incomplete record.
+        Legacy offsets belong to the Workflow Stream's global log; capture-v1
+        uses its own exact-run cursor. Topic drain alone cannot prove complete
+        observation. An observer disconnect has no owner control effect.
         """
         state = await resolve(directory(session_id))
         client = upstream.state.temporal
@@ -220,6 +244,47 @@ def create_app() -> FastAPI:
         run_id = description.run_id
         if run_id is None:
             raise HTTPException(503, "agent run identity is unresolved")
+        if source not in ("workflow-stream-v1", SOURCE):
+            raise HTTPException(400, "unsupported native source/cursor version")
+        if source == SOURCE:
+            async def captured():
+                cursor = from_offset
+                while True:
+                    status = {"source": SOURCE, "workflow_id": session_id, "run_id": run_id,
+                              "state": "capture-status", "capture_state": "unknown",
+                              "mirror_state": "pending", "gap": True}
+                    try:
+                        if policy() == "disabled":
+                            status["capture_state"] = "disabled"
+                            status["mirror_state"] = "disabled"
+                            yield json.dumps(status) + "\n"
+                            yield json.dumps({**status, "state": "incomplete"}) + "\n"
+                            return
+                        if not capture_path().is_file():
+                            raise OSError("native capture storage unavailable")
+                        store = CaptureStore(capture_path(), initialize=False)
+                        rows = store.rows(session_id, run_id, cursor)
+                        for row in rows:
+                            if row["offset"] != cursor:
+                                raise ValueError("native capture cursor gap")
+                            yield json.dumps(row, ensure_ascii=False) + "\n"
+                            cursor = row["offset"] + 1
+                        status = store.status(session_id, run_id)
+                        if cursor > status["next_offset"]:
+                            raise ValueError("native capture cursor exceeds committed tail")
+                        yield json.dumps(status) + "\n"
+                        if cursor < status["next_offset"]:
+                            continue
+                        closed = (await handle.describe()).status != WorkflowExecutionStatus.RUNNING
+                        if status["capture_state"] == "sealed" or closed:
+                            ended = status["capture_state"] == "sealed" and not status["gap"]
+                            yield json.dumps({**status, "state": "source-ended" if ended else "incomplete"}) + "\n"
+                            return
+                    except (OSError, sqlite3.Error, ValueError, RPCError) as error:
+                        yield json.dumps({**status, "state": "incomplete", "error": str(error)}) + "\n"
+                        return
+                    await asyncio.sleep(0.25)
+            return StreamingResponse(captured(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
         stream = WorkflowStreamClient(client.get_workflow_handle(session_id, run_id=run_id), client=client)
 
         async def records():
@@ -228,8 +293,13 @@ def create_app() -> FastAPI:
                     if item.data.workflow_id != session_id or item.data.run_id != run_id:
                         raise ValueError("native record belongs to another Workflow run")
                     yield json.dumps({"offset": item.offset, "record": asdict(item.data)}, ensure_ascii=False) + "\n"
+                if not capture_path().is_file():
+                    raise OSError("legacy mirror completeness is unknown; replay with source=capture-v1")
+                status = CaptureStore(capture_path(), initialize=False).status(session_id, run_id)
+                if status["capture_state"] != "sealed" or status["gap"] or status["mirror_state"] != "caught-up":
+                    raise ValueError("legacy mirror is incomplete or unproven; replay with source=capture-v1")
                 yield json.dumps({"state": "source-ended", "workflow_id": session_id, "run_id": run_id}) + "\n"
-            except (RPCError, OSError, ValueError, TimeoutError) as error:
+            except (RPCError, OSError, sqlite3.Error, ValueError, TimeoutError) as error:
                 yield json.dumps({"state": "incomplete", "error": str(error)}) + "\n"
 
         return StreamingResponse(records(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})

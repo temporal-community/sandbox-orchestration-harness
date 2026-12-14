@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import sys
 import threading
 import time
 import unittest
@@ -12,6 +13,7 @@ import uuid
 
 spec = importlib.util.spec_from_file_location("page_observer", Path(__file__).resolve().parents[1] / "observer.py")
 module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 
 
@@ -59,6 +61,19 @@ class PageReadyTests(unittest.TestCase):
         with urlopen(request, timeout=2) as response:
             self.assertTrue(response.readline().startswith(b"data: "))
             self.assertFalse(self.ready()["ready"])
+
+    def test_remapped_public_origin_accepts_only_exact_browser_origin(self):
+        self.observer.public_origin = "http://127.0.0.1:28032"
+        for origin, expected in ((self.base, False), ("http://localhost:28032", False),
+                                 ("http://127.0.0.1:28032", True)):
+            request = Request(self.base + "/api/events", headers={"Referer": origin + "/?architecture_launch=" + self.launch})
+            with urlopen(request, timeout=2) as response:
+                self.assertTrue(response.readline().startswith(b"data: "))
+                for _ in range(30 if expected else 1):
+                    if self.ready()["ready"] == expected:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(self.ready()["ready"], expected)
 
     def test_no_source_execution_is_required_to_report_capability(self):
         with urlopen(self.base + "/api/snapshot", timeout=2) as response:

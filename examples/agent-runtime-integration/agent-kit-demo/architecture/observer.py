@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import base64
 from collections import deque
+from dataclasses import dataclass, field
 from functools import partial
 import http.client
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -20,6 +22,28 @@ from urllib.request import urlopen
 import uuid
 
 PAGE_CAPABILITY = "architecture-page-sse/v1"
+HISTORY_SOURCE = "temporal-history-v1"
+
+
+@dataclass
+class HistoryCursor:
+    """One exact-run history source; reconnect must establish a fresh backfill boundary."""
+
+    workflow_id: str
+    run_id: str
+    role: str
+    job_id: str
+    cursor: int = 0
+    primed: bool = False
+    available: bool = False
+    reason: str = "connecting"
+    seen: dict[int, str] = field(default_factory=dict)
+
+    def snapshot(self):
+        return {"source": HISTORY_SOURCE, "workflow_id": self.workflow_id, "run_id": self.run_id,
+                "role": self.role, "job_id": self.job_id, "cursor": self.cursor,
+                "caught_up": self.primed, "available": self.available, "reason": self.reason,
+                "query_observation": "unavailable-history-does-not-record-queries"}
 
 
 class Docker(http.client.HTTPConnection):
@@ -48,8 +72,11 @@ class Docker(http.client.HTTPConnection):
 class Observer:
     """Retain deployment observations without changing application ownership."""
 
-    def __init__(self, project: str, console_url: str, docker_socket: str, record: Path | None):
+    def __init__(self, project: str, console_url: str, docker_socket: str, record: Path | None,
+                 *, console_transport: str | None = None, public_origin: str | None = None):
         self.project, self.console_url, self.socket = project, console_url.rstrip("/"), docker_socket
+        self.console_transport = (console_transport or console_url).rstrip("/")
+        self.public_origin = public_origin
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
         self.nodes, self.edges = {}, {}
@@ -59,6 +86,9 @@ class Observer:
         self.started = int(time.time())
         self.following = set()
         self.offsets = {}
+        self.native_records = {}
+        self.history_sources: dict[tuple[str, str], HistoryCursor] = {}
+        self.primitive_events = deque(maxlen=256)
         self.event_keys = deque(maxlen=4096)
         self.record = record.open("a", encoding="utf-8", buffering=1) if record else None
         self.observer_id = str(uuid.uuid4())
@@ -81,7 +111,10 @@ class Observer:
             return json.loads(json.dumps({"project": self.project, "console_url": self.console_url,
                 "sequence": self.sequence, "sources": self.sources, "nodes": list(self.nodes.values()),
                 "edges": list(self.edges.values()), "events": list(self.events),
-                "observer": {"id": self.observer_id, "pid": os.getpid(), "capability": PAGE_CAPABILITY}}))
+                "primitive_sources": [source.snapshot() for source in self.history_sources.values()],
+                "primitive_events": list(self.primitive_events),
+                "observer": {"id": self.observer_id, "pid": os.getpid(), "hostname": socket.gethostname(),
+                             "public_origin": self.public_origin, "capability": PAGE_CAPABILITY}}))
 
     def observe_page(self, launch_id):
         """Retain a bounded fresh-page observation after its SSE bytes are flushed."""
@@ -293,7 +326,7 @@ class Observer:
             time.sleep(1)
 
     def app_json(self, path):
-        with urlopen(self.console_url + path, timeout=5) as response:
+        with urlopen(self.console_transport + path, timeout=5) as response:
             return json.load(response)
 
     def application(self):
@@ -311,7 +344,8 @@ class Observer:
                         for node in list(self.nodes.values()):
                             if node["kind"] == "sandbox" and node.get("job_id") == row["job_id"]:
                                 self.edge(identity, node["id"], "job identity correlation")
-                        stream_state = self.nodes.get("stream:" + identity, {}).get("status")
+                        current_stream = self.nodes.get("stream:" + identity, {})
+                        stream_state = current_stream.get("status") if current_stream.get("run_id") == row["agent_run_id"] else None
                         needs_follow = not row.get("closed") or stream_state in ("disconnected", "incomplete")
                         if identity not in self.following and needs_follow and stream_state != "source-ended":
                             self.following.add(identity)
@@ -322,26 +356,149 @@ class Observer:
                 self.status("application", "disconnected: " + str(error))
             time.sleep(2)
 
+    def accept_history(self, source: HistoryCursor, batch: dict):
+        """Validate the history wire boundary before committing cursor or pulse facts."""
+        if not isinstance(batch, dict):
+            raise ValueError("invalid history batch")
+        if (batch.get("source"), batch.get("workflow_id"), batch.get("run_id"), batch.get("role"), batch.get("job_id")) != (
+                HISTORY_SOURCE, source.workflow_id, source.run_id, source.role, source.job_id):
+            raise ValueError("history source or admitted exact-run identity mismatch")
+        cursor = batch.get("next_event_id")
+        rows = batch.get("events")
+        if (type(batch.get("after_event_id")) is not int or batch["after_event_id"] != source.cursor
+                or type(cursor) is not int or cursor < source.cursor
+                or type(batch.get("caught_up")) is not bool or not isinstance(rows, list) or len(rows) > 128
+                or not isinstance(batch.get("reason"), str) or len(batch["reason"]) > 128
+                or (batch["caught_up"] and batch["reason"])
+                or batch.get("query_observation") != "unavailable-history-does-not-record-queries"):
+            raise ValueError("invalid history cursor or batch boundary")
+        phases = {"Activity": {"scheduled", "started", "completed", "failed", "timed-out", "canceled", "cancel-requested"},
+                  "Signal": {"received"}, "Update": {"accepted"}}
+        previous = source.cursor
+        accepted = []
+        for fact in rows:
+            if not isinstance(fact, dict):
+                raise ValueError("invalid history primitive metadata")
+            event_id = fact.get("event_id")
+            primitive, phase = fact.get("primitive"), fact.get("phase")
+            when = fact.get("event_time")
+            if (type(event_id) is not int or event_id <= 0 or event_id > cursor
+                    or not isinstance(primitive, str) or primitive not in phases or phase not in phases[primitive]
+                    or not (type(when) is int or type(when) is float) or not math.isfinite(when)
+                    or fact.get("association") not in ("known", "unknown")):
+                raise ValueError("invalid history primitive metadata")
+            for name in ("event_type", "name", "activity_id", "task_queue", "update_id"):
+                if not isinstance(fact.get(name), str) or len(fact[name].encode()) > 256:
+                    raise ValueError("invalid history metadata name")
+            if type(fact.get("scheduled_event_id")) is not int or fact["scheduled_event_id"] < 0:
+                raise ValueError("invalid history Activity association")
+            fact = {name: fact[name] for name in ("event_id", "event_type", "event_time", "primitive", "phase",
+                    "name", "activity_id", "scheduled_event_id", "task_queue", "update_id", "association")}
+            encoded = json.dumps(fact, sort_keys=True)
+            if event_id <= previous:
+                if source.seen.get(event_id) == encoded:
+                    continue
+                raise ValueError("history event order or conflicting duplicate")
+            previous = event_id
+            accepted.append((fact, encoded))
+        now = time.time()
+        live = source.primed and batch["caught_up"]
+        for fact, encoded in accepted:
+            source.seen[fact["event_id"]] = encoded
+            if len(source.seen) > 128:
+                del source.seen[next(iter(source.seen))]
+            self.primitive_events.append({**source.snapshot(), **fact,
+                "observed_at": now, "historical": not live,
+                "received_at": now if live and now-10 <= fact["event_time"] <= now+1 else 0})
+        source.cursor = cursor
+        source.primed = batch["caught_up"]
+        source.available = batch["caught_up"]
+        source.reason = batch.get("reason", "")
+        self.publish("Temporal history", "metadata batch" if batch["caught_up"] else "incomplete scan", source.workflow_id)
+
+    def primitive_history(self):
+        """Poll at most four admitted sessions; this optional source never enters execution."""
+        while True:
+            rows = sorted((node for node in self.snapshot()["nodes"] if node["kind"] == "workflow"),
+                          key=lambda row: row.get("created_at", 0), reverse=True)[:4]
+            selected = set()
+            for row in rows:
+                for role in ("owner", "agent"):
+                    workflow_id = row.get("owner_workflow_id") if role == "owner" else row["workflow_id"]
+                    run_id = row.get("owner_run_id") if role == "owner" else row.get("agent_run_id")
+                    if not workflow_id or not run_id:
+                        continue
+                    key = (workflow_id, run_id)
+                    selected.add(key)
+                    with self.lock:
+                        source = self.history_sources.setdefault(key, HistoryCursor(workflow_id, run_id, role, row["job_id"]))
+                    try:
+                        batch = self.app_json(f"/demo/primitives/{quote(row['workflow_id'])}?role={role}&after_event_id={source.cursor}")
+                        with self.lock:
+                            self.accept_history(source, batch)
+                    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
+                        with self.lock:
+                            source.primed = source.available = False
+                            source.reason = "history observation unavailable: " + str(error)
+                            self.publish("Temporal history", "source unavailable", workflow_id)
+            with self.lock:
+                self.history_sources = {key: source for key, source in self.history_sources.items() if key in selected}
+                complete = all(source.available for source in self.history_sources.values())
+            self.status("Temporal history", "connected (latest four sessions)" if complete and selected else
+                        "incomplete or unavailable" if selected else "waiting for admitted runs")
+            time.sleep(2)
+
     def native(self, row):
         """Animate only observed native records, retaining stream failure and offsets."""
         identity = row["workflow_id"]
         stream = "stream:" + identity
         terminal = False
         try:
-            offset = self.offsets.get(identity, 0)
-            with urlopen(self.console_url + f"/demo/native/{quote(identity)}?from_offset={offset}", timeout=30) as response:
+            key = (identity, row["agent_run_id"])
+            offset = self.offsets.get(key, 0)
+            with urlopen(self.console_transport + f"/demo/native/{quote(identity)}?source=capture-v1&from_offset={offset}", timeout=30) as response:
                 with self.lock:
+                    known_gap = self.nodes.get(stream, {}).get("gap", False) if self.nodes.get(stream, {}).get("run_id") == row["agent_run_id"] else False
                     self.node(stream, "transport", "Native Workflow Stream", "source open", job_id=row["job_id"],
-                              workflow_id=identity, run_id=row["agent_run_id"], source="native NDJSON", source_open=True)
+                              workflow_id=identity, run_id=row["agent_run_id"], source="native NDJSON", source_open=True, gap=known_gap)
                     self.publish("native stream", "source open", stream)
                 for line in response:
                     item = json.loads(line)
                     with self.lock:
+                        if (item.get("source"), item.get("workflow_id"), item.get("run_id")) != ("capture-v1", identity, row["agent_run_id"]):
+                            raise ValueError("native capture source or exact-run identity mismatch")
+                        if item.get("state") == "capture-status":
+                            if (item.get("capture_state") not in ("open", "sealed", "incomplete", "unknown", "disabled")
+                                    or type(item.get("gap")) is not bool
+                                    or item.get("mirror_state") not in ("disabled", "pending", "caught-up", "undeliverable")):
+                                raise ValueError("invalid native capture status")
+                            self.nodes[stream].update(capture_state=item["capture_state"],
+                                mirror_state=item["mirror_state"], gap=item["gap"] or self.nodes[stream].get("gap", False), delivery_source="capture-v1")
+                            self.publish("native capture", "capture-status", stream, item)
+                            continue
                         if "record" in item:
                             record = item["record"]
                             if record["workflow_id"] != identity or record["run_id"] != row["agent_run_id"]:
                                 raise ValueError("native record identity mismatch")
-                            self.offsets[identity] = item["offset"] + 1
+                            if type(item.get("offset")) is not int or item["offset"] < 0:
+                                raise ValueError("invalid native capture cursor")
+                            stable = (record["run_id"], record["connection_id"], record["kind"], record["sequence"])
+                            encoded = json.dumps(record, sort_keys=True)
+                            seen = self.native_records.setdefault(key, {})
+                            if stable in seen and seen[stable] != encoded:
+                                raise ValueError("conflicting native observation replay")
+                            if item["offset"] < self.offsets.get(key, 0):
+                                if seen.get(stable) != encoded:
+                                    raise ValueError("unknown native observation at old cursor")
+                                continue
+                            if item["offset"] != self.offsets.get(key, 0):
+                                raise ValueError("native capture cursor gap")
+                            self.offsets[key] = item["offset"] + 1
+                            if stable in seen:
+                                continue
+                            seen[stable] = encoded
+                            if len(seen) > 4096:
+                                del seen[next(iter(seen))]
                             self.node(stream, "transport", "Native Workflow Stream", "record observed", workflow_id=identity,
                                       run_id=record["run_id"], job_id=row["job_id"], connection_id=record["connection_id"], offset=item["offset"], error="", source="native NDJSON",
                                       source_open=True, last_record_at=time.time(), last_record_kind=record["kind"])
@@ -354,8 +511,12 @@ class Observer:
                             state = item.get("state")
                             if state not in ("source-ended", "incomplete"):
                                 raise ValueError("unknown native stream boundary")
-                            if state == "source-ended" and (item.get("workflow_id"), item.get("run_id")) != (identity, row["agent_run_id"]):
-                                raise ValueError("native stream boundary identity mismatch")
+                            if state == "source-ended" and (item.get("capture_state") != "sealed" or item.get("gap") is not False
+                                                            or self.nodes[stream].get("gap", False)):
+                                raise ValueError("native capture ended without a gap-free seal")
+                            if state == "source-ended" and (type(item.get("next_offset")) is not int
+                                                            or item["next_offset"] != self.offsets.get(key, 0)):
+                                raise ValueError("native capture ended without matching its committed tail")
                             self.node(stream, "transport", "Native Workflow Stream", state, job_id=row["job_id"],
                                       workflow_id=identity, run_id=row["agent_run_id"], error=item.get("error", ""), source="native NDJSON", source_open=False)
                             self.publish("native stream", state, stream, item)
@@ -405,8 +566,12 @@ class Handler(SimpleHTTPRequestHandler):
             reference = urlparse(self.headers.get("Referer", ""))
             launch = parse_qs(reference.query).get("architecture_launch", [""])[0]
             try:
-                if (reference.scheme != "http" or reference.hostname not in ("127.0.0.1", "localhost", "::1")
-                        or reference.port != self.server.server_port or reference.path != "/"
+                origin = self.observer.public_origin
+                same_origin = (f"{reference.scheme}://{reference.netloc}" == origin if origin else
+                    isinstance(self.server, ThreadingHTTPServer) and reference.scheme == "http"
+                    and reference.hostname in ("127.0.0.1", "localhost", "::1")
+                    and reference.port == self.server.server_port)
+                if (not same_origin or reference.path != "/"
                         or str(uuid.UUID(launch)) != launch):
                     launch = ""
             except ValueError:
@@ -440,24 +605,43 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True)
     parser.add_argument("--console-url", default="http://127.0.0.1:18031")
+    parser.add_argument("--console-transport", choices=("http://console:8000",),
+                        help="explicit Compose-only console transport; public identity stays loopback")
+    parser.add_argument("--public-origin", help="exact browser-facing loopback HTTP origin")
+    parser.add_argument("--listen", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1")
     parser.add_argument("--socket", default="/var/run/docker.sock")
     parser.add_argument("--port", type=int, default=18032)
     parser.add_argument("--record", type=Path)
     args = parser.parse_args()
-    parsed = urlparse(args.console_url)
-    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+    if not loopback_origin(args.console_url):
         parser.error("console URL must use HTTP on loopback")
+    if args.public_origin and not loopback_origin(args.public_origin):
+        parser.error("public origin must be an HTTP loopback origin")
+    if args.listen == "0.0.0.0" and (not args.console_transport or not args.public_origin):
+        parser.error("Compose listen requires explicit console transport and public origin")
     dist = Path(__file__).resolve().parent / "dist"
     if not (dist / "index.html").is_file():
         parser.error("build the architecture assets with npm ci && npm run build first")
     if args.record:
         args.record.parent.mkdir(parents=True, exist_ok=True)
-    Handler.observer = Observer(args.project, args.console_url, args.socket, args.record)
-    for method in (Handler.observer.docker_events, Handler.observer.reconcile, Handler.observer.application):
+    Handler.observer = Observer(args.project, args.console_url, args.socket, args.record,
+                               console_transport=args.console_transport, public_origin=args.public_origin)
+    for method in (Handler.observer.docker_events, Handler.observer.reconcile, Handler.observer.application, Handler.observer.primitive_history):
         threading.Thread(target=method, daemon=True).start()
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), partial(Handler, directory=str(dist)))
+    server = ThreadingHTTPServer((args.listen, args.port), partial(Handler, directory=str(dist)))
     print(f"Architecture observer: http://127.0.0.1:{args.port}", flush=True)
     server.serve_forever()
+
+
+def loopback_origin(value):
+    """Accept only a public loopback HTTP origin, without credentials or routes."""
+    try:
+        parsed = urlparse(value)
+        return (parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1")
+                and parsed.port is not None and 1 <= parsed.port <= 65535 and not parsed.username
+                and not parsed.password and not parsed.path and not parsed.query and not parsed.fragment)
+    except ValueError:
+        return False
 
 
 if __name__ == "__main__":

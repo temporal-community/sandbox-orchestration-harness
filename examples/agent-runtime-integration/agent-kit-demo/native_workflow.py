@@ -130,12 +130,6 @@ class PortableSkillAgent:
             for index, prompt in enumerate(request.prompts):
                 instruction = f"Invoke the Skill tool for {request.skill} and follow its instructions.\n\n" if index == 0 else ""
                 sent = instruction + prompt
-                info = workflow.info()
-                context = self.runner.current_stream_context
-                self.stream.topic(NATIVE_TOPIC, type=NativeRecord).publish(NativeRecord(
-                    "input", info.workflow_id, info.run_id, "input", index + 1,
-                    json.dumps(context.model_dump() if context else None),
-                    json.dumps({"type": "user", "message": {"role": "user", "content": sent}}, ensure_ascii=False)))
                 await client.query(sent)
                 finished = False
                 async for message in client.receive_response():

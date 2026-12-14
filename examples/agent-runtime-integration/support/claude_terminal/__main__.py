@@ -34,14 +34,20 @@ def main() -> None:
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:18019")
+    parser.add_argument("--compose-console", action="store_true",
+                        help="use only the internal Compose console at http://console:8000")
     parser.add_argument("--session")
+    parser.add_argument("--source", choices=("legacy", "capture-v1"), default="legacy",
+                        help="select the cursor source for a live observation")
     parser.add_argument("--capture", type=Path)
     parser.add_argument("--replay", type=Path)
     args = parser.parse_args()
     if bool(args.replay) == bool(args.session) or (args.session and args.capture is None):
         parser.error("use --replay FILE, or --session ID --capture FILE")
     url = urllib.parse.urlparse(args.url)
-    if url.scheme != "http" or url.hostname not in ("127.0.0.1", "localhost") or url.username or url.password or url.path not in ("", "/") or url.query or url.fragment:
+    if args.compose_console and args.url != "http://console:8000":
+        parser.error("Compose observation requires http://console:8000")
+    if not args.compose_console and (url.scheme != "http" or url.hostname not in ("127.0.0.1", "localhost") or url.username or url.password or url.path not in ("", "/") or url.query or url.fragment):
         parser.error("the observer requires a local HTTP endpoint")
     if args.session and ("/" in args.session or "?" in args.session or "#" in args.session):
         parser.error("invalid session identity")
@@ -60,6 +66,8 @@ def main() -> None:
         transcript.errors.append("incomplete saved capture: missing source boundary")
     if args.session and transcript.identity and transcript.identity[0] != args.session:
         parser.error("capture belongs to another session")
+    if args.session and transcript.source and transcript.source != args.source:
+        parser.error("capture belongs to another delivery source")
 
     def receive() -> None:
         try:
@@ -69,10 +77,15 @@ def main() -> None:
 
             def deliver(row):
                 nonlocal ended
+                if row.get("source", "legacy") != args.source:
+                    raise ValueError("response belongs to another delivery source")
                 ended = row.get("state") in ("source-ended", "incomplete")
                 incoming.put(row)
 
-            with urllib.request.urlopen(endpoint + "?from_offset=" + str(offset), timeout=180) as stream:
+            query = {"from_offset": str(offset)}
+            if args.source != "legacy":
+                query["source"] = args.source
+            with urllib.request.urlopen(endpoint + "?" + urllib.parse.urlencode(query), timeout=180) as stream:
                 read_lines(stream, deliver)
             if not ended:
                 raise ValueError("native delivery ended without a source boundary")
@@ -139,6 +152,8 @@ def main() -> None:
                 status = "error: " + (detail if detail.strip() else "incomplete native delivery")
             else:
                 status = "incomplete native reply" if unfinished else "source " + ("ended" if transcript.source_ended else "following")
+                if transcript.capture_status:
+                    status += " · capture " + transcript.capture_status["capture_state"] + " · mirror " + transcript.capture_status["mirror_state"]
             window.addstr(height - 4, 0, "─" * (width - 1), curses.A_DIM)
             window.addstr(height - 3, 0, "❯ ")
             window.addstr(height - 2, 0, "─" * (width - 1), curses.A_DIM)

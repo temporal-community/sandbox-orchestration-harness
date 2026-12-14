@@ -41,6 +41,10 @@ class Transcript:
     source_ended: bool = False
     identity: tuple[str, str] | None = None
     tasks: dict[tuple[str, str], str] = field(default_factory=dict)
+    source: str | None = None
+    capture_status: dict = field(default_factory=dict)
+    delivery_metadata: list[dict] = field(default_factory=list)
+    observations: dict[tuple, dict] = field(default_factory=dict)
 
     def _put(self, key: tuple, value: Block) -> None:
         if key not in self.blocks:
@@ -53,6 +57,34 @@ class Transcript:
         Raise ValueError for invalid identity, conflicting replay or sequence gaps.
         The caller must report this as incomplete rather than skip the record.
         """
+        source = row.get("source", "legacy")
+        local_error = source == "legacy" and row.get("state") == "incomplete" and "workflow_id" not in row
+        if not local_error:
+            if source not in ("legacy", "capture-v1") or self.source not in (None, source):
+                raise ValueError("delivery source changed or is unsupported")
+            self.source = source
+        if source == "capture-v1":
+            identity = row["workflow_id"], row["run_id"]
+            if not all(isinstance(value, str) and value for value in identity):
+                raise ValueError("invalid capture Workflow run")
+            if self.identity is not None and self.identity != identity:
+                raise ValueError("source Workflow run changed")
+            self.identity = identity
+            if "record" not in row:
+                if row.get("capture_state") not in ("open", "sealed", "incomplete", "unknown", "disabled") or row.get("mirror_state") not in ("pending", "caught-up", "undeliverable", "disabled") or type(row.get("gap")) is not bool:
+                    raise ValueError("invalid capture status")
+                self.capture_status = dict(row)
+                self.delivery_metadata.append(dict(row))
+                if row["gap"]:
+                    self.errors.append("capture contains missing observations")
+                if row.get("state") == "capture-status":
+                    return
+                if row.get("state") == "source-ended" and (row["capture_state"] != "sealed" or row["gap"]):
+                    raise ValueError("capture end has no complete seal")
+                if row.get("state") == "source-ended":
+                    next_offset = row.get("next_offset")
+                    if type(next_offset) is not int or next_offset < 0 or next_offset != max(self.records, default=-1) + 1:
+                        raise ValueError("capture end does not match the committed tail")
         if "record" not in row:
             if row.get("state") == "source-ended":
                 if self.identity is None or (row.get("workflow_id"), row.get("run_id")) != self.identity:
@@ -66,6 +98,9 @@ class Transcript:
         offset, record = row["offset"], row["record"]
         if type(offset) is not int or offset < 0:
             raise ValueError("invalid source offset")
+        sequence = record["sequence"]
+        if type(sequence) is not int:
+            raise ValueError("native observation sequence is incomplete")
         if offset in self.records:
             if self.records[offset] != record:
                 raise ValueError("conflicting source replay")
@@ -75,10 +110,22 @@ class Transcript:
             raise ValueError("source Workflow run changed")
         self.identity = identity
         self.source_ended = False
-        connection, sequence = record["connection_id"], record["sequence"]
-        if type(sequence) is not int or sequence != self.sequences.get(connection, 0) + 1:
+        connection = record["connection_id"]
+        if source == "capture-v1":
+            if (row["workflow_id"], row["run_id"]) != identity:
+                raise ValueError("capture record Workflow run changed")
+            if offset != max(self.records, default=-1) + 1:
+                raise ValueError("capture cursor is incomplete")
+        observation = (*identity, connection, record["kind"], sequence)
+        if observation in self.observations:
+            if self.observations[observation] != record:
+                raise ValueError("conflicting native observation replay")
+            self.records[offset] = record
+            return
+        if sequence != self.sequences.get(connection, 0) + 1:
             raise ValueError("native observation sequence is incomplete")
         self.sequences[connection] = sequence
+        self.observations[observation] = record
         self.records[offset] = record
         message = json.loads(record["message_json"])
         if not isinstance(message, dict):
@@ -179,4 +226,5 @@ class Transcript:
 
     def protocol_json(self) -> str:
         """Return all original envelopes, including unrendered and unknown records."""
-        return json.dumps([{"offset": offset, "record": record} for offset, record in self.records.items()], ensure_ascii=False, indent=2)
+        records = [{"offset": offset, "record": record, **({"source": self.source} if self.source == "capture-v1" else {})} for offset, record in self.records.items()]
+        return json.dumps([*self.delivery_metadata, *records], ensure_ascii=False, indent=2)

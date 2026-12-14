@@ -32,7 +32,7 @@ def main() -> None:
     environment = {**os.environ, "TEMPORAL_ADDRESS": f"127.0.0.1:{port}", "GOWORK": "off",
         "AGENT_KIT_LIVE": "1", "AGENT_KIT_PROOF": str(output), "PYTHONDONTWRITEBYTECODE": "1",
         "NATIVE_DEMO_IMAGE": runtime["image"], "NATIVE_DEMO_PACKAGE": runtime["package"],
-        "AGENT_KIT_PAYLOAD_DIR": str(output / "payloads")}
+        "AGENT_KIT_PAYLOAD_DIR": str(output / "payloads"), "AGENT_KIT_OUTPUT": str(output)}
     fixture_bin = output / "fixture-bin"
     fixture_bin.mkdir()
     wrapper = fixture_bin / "docker"
