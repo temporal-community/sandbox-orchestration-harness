@@ -5,18 +5,22 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/e2b-dev/infra/packages/shared/pkg/consts"
 	"github.com/e2b-dev/infra/packages/shared/pkg/grpc/envd/process"
 	"github.com/e2b-dev/infra/packages/shared/pkg/grpc/envd/process/processconnect"
+	"google.golang.org/protobuf/proto"
 
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 )
 
@@ -32,7 +36,7 @@ const (
 type e2bProvider struct {
 	apiKey     string
 	templateID string
-	timeout    int32
+	lifetime   int32
 	httpClient *http.Client
 }
 
@@ -47,21 +51,32 @@ func newE2BProvider(config map[string]string) (compute.Provider, error) {
 		return nil, fmt.Errorf("e2b: template-id required")
 	}
 
-	timeout := int32(3600)
-	if t := config["timeout"]; t != "" {
-		v, err := strconv.ParseInt(t, 10, 32)
-		if err != nil {
-			return nil, fmt.Errorf("e2b: invalid timeout: %w", err)
-		}
-		timeout = int32(v)
+	if _, ok := config["timeout"]; ok {
+		return nil, fmt.Errorf("e2b: the timeout setting is now named lifetime")
+	}
+	lifetime, err := parseLifetime(config["lifetime"])
+	if err != nil {
+		return nil, err
 	}
 
 	return &e2bProvider{
 		apiKey:     apiKey,
 		templateID: templateID,
-		timeout:    timeout,
+		lifetime:   lifetime,
 		httpClient: &http.Client{},
 	}, nil
+}
+
+// parseLifetime reads the sandbox's maximum lifetime as a Go duration, returned in whole seconds.
+func parseLifetime(value string) (int32, error) {
+	if value == "" {
+		return int32(time.Hour / time.Second), nil
+	}
+	lifetime, err := time.ParseDuration(value)
+	if err != nil || lifetime < time.Second || lifetime%time.Second != 0 || lifetime/time.Second > math.MaxInt32 {
+		return 0, fmt.Errorf("e2b: invalid lifetime %q: want a whole number of seconds such as 1h or 90m", value)
+	}
+	return int32(lifetime / time.Second), nil
 }
 
 type sandboxCreateRequestAutoResume struct {
@@ -90,7 +105,7 @@ func (p *e2bProvider) Start(ctx context.Context, taskQueueName string) (*compute
 	body, err := json.Marshal(sandboxCreateRequest{
 		TemplateID: p.templateID,
 		EnvVars:    map[string]string{"TEMPORAL_TASK_QUEUE": taskQueueName},
-		Timeout:    p.timeout,
+		Timeout:    p.lifetime,
 		AutoPause:  false,
 		AutoResume: sandboxCreateRequestAutoResume{Enabled: true},
 	})
@@ -219,7 +234,7 @@ func (p *e2bProvider) StartFromSnapshot(ctx context.Context, taskQueueName strin
 	body, err := json.Marshal(sandboxCreateRequest{
 		TemplateID: snapshot.SnapshotID,
 		EnvVars:    map[string]string{"TEMPORAL_TASK_QUEUE": taskQueueName},
-		Timeout:    p.timeout,
+		Timeout:    p.lifetime,
 		AutoResume: sandboxCreateRequestAutoResume{Enabled: true},
 	})
 	if err != nil {
@@ -266,7 +281,13 @@ func (p *e2bProvider) DeleteSnapshot(ctx context.Context, snapshot *compute.Prov
 	return fmt.Errorf("e2b: DELETE %s returned %d - %s", path, resp.StatusCode, body)
 }
 
-func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string) (*compute.CommandResult, error) {
+// supportedOptions are the command options this provider honors.
+const supportedOptions = command.WorkingDirectory | command.Env | command.Stdin | command.Args
+
+func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
+	if err := compute.RefuseUnsupportedOptions(options, compute.ProviderTypeE2B, supportedOptions); err != nil {
+		return nil, err
+	}
 	sandboxID, clientID, err := parseInstanceID(status.InstanceID)
 	if err != nil {
 		return nil, err
@@ -276,16 +297,30 @@ func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.Provid
 	baseURL := fmt.Sprintf("https://%d-%s-%s.%s", consts.DefaultEnvdServerPort, sandboxID, clientID, e2bDomain)
 	client := processconnect.NewProcessClient(p.httpClient, baseURL)
 
-	req := connect.NewRequest(&process.StartRequest{
-		Process: &process.ProcessConfig{
-			Cmd:  "bash",
-			Args: []string{"-c", cmd},
-		},
-	})
+	config := &process.ProcessConfig{
+		Cmd:  "bash",
+		Args: []string{"-c", cmd},
+	}
+	if options != nil && options.Args != nil {
+		config.Cmd, config.Args = cmd, options.Args
+	}
+	if options != nil && options.WorkingDirectory != "" {
+		config.Cwd = &options.WorkingDirectory
+	}
+	if options != nil && len(options.Env) > 0 {
+		config.Envs = options.Env
+	}
+	sendStdin := options != nil && options.Stdin != nil
+	// Without stdin the process gets none, so a command that reads it sees end of input rather than waiting forever.
+	start := &process.StartRequest{Process: config, Stdin: proto.Bool(sendStdin)}
+	req := connect.NewRequest(start)
 	// envd authenticates via HTTP Basic auth with the sandbox user.
 	req.Header().Set("Authorization", envdBasicAuth("user"))
 
-	stream, err := client.Start(ctx, req)
+	// A failed stdin send cancels the stream, since the process would otherwise wait for input that never arrives.
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	stream, err := client.Start(streamCtx, req)
 	if err != nil {
 		return nil, fmt.Errorf("e2b: start process: %w", err)
 	}
@@ -293,11 +328,31 @@ func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.Provid
 
 	var stdout, stderr strings.Builder
 	var exitCode int32
+	var pid uint32
+	ended := false
+
+	// Stdin is sent from a goroutine so a command that fills its output pipe while reading input can't deadlock.
+	stdinCtx, cancelStdin := context.WithCancel(ctx)
+	defer cancelStdin()
+	var stdinDone chan error
 
 	for stream.Receive() {
 		event := stream.Msg().GetEvent()
 		if event == nil {
 			continue
+		}
+		if started := event.GetStart(); started != nil && stdinDone == nil {
+			pid = started.GetPid()
+			if sendStdin {
+				stdinDone = make(chan error, 1)
+				go func() {
+					err := writeStdin(stdinCtx, client, pid, options.Stdin)
+					if !stdinDelivered(err) {
+						cancelStream()
+					}
+					stdinDone <- err
+				}()
+			}
 		}
 		if d := event.GetData(); d != nil {
 			stdout.Write(d.GetStdout())
@@ -305,10 +360,24 @@ func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.Provid
 		}
 		if end := event.GetEnd(); end != nil {
 			exitCode = end.GetExitCode()
+			ended = true
+		}
+	}
+	if stdinDone != nil {
+		// Once the process has ended, a send still in flight is moot.
+		cancelStdin()
+		if err := <-stdinDone; !stdinDelivered(err) {
+			if !ended {
+				killProcess(ctx, client, pid)
+			}
+			return nil, fmt.Errorf("e2b: send stdin: %w", err)
 		}
 	}
 	if err := stream.Err(); err != nil {
 		return nil, fmt.Errorf("e2b: process stream: %w", err)
+	}
+	if !ended {
+		return nil, errors.New("e2b: process stream ended without an exit status")
 	}
 
 	return &compute.CommandResult{
@@ -316,6 +385,52 @@ func (p *e2bProvider) ExecuteCommand(ctx context.Context, status *compute.Provid
 		Stderr:   stderr.String(),
 		ExitCode: exitCode,
 	}, nil
+}
+
+// stdinDelivered reports whether a stdin send ended without losing input the process could still read.
+// Canceled means the process ended or the activity stopped first; NotFound and FailedPrecondition mean it exited or closed stdin.
+func stdinDelivered(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return true
+	}
+	code := connect.CodeOf(err)
+	return code == connect.CodeNotFound || code == connect.CodeFailedPrecondition
+}
+
+// killProcess makes a best-effort attempt to kill the process with the given PID.
+func killProcess(ctx context.Context, client processconnect.ProcessClient, pid uint32) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	req := connect.NewRequest(&process.SendSignalRequest{
+		Process: &process.ProcessSelector{Selector: &process.ProcessSelector_Pid{Pid: pid}},
+		Signal:  process.Signal_SIGNAL_SIGKILL,
+	})
+	req.Header().Set("Authorization", envdBasicAuth("user"))
+	_, _ = client.SendSignal(ctx, req)
+}
+
+// stdinChunkBytes keeps each SendInput message small.
+const stdinChunkBytes = 64 << 10
+
+// writeStdin sends data to the process with the given PID and then closes its stdin.
+func writeStdin(ctx context.Context, client processconnect.ProcessClient, pid uint32, data []byte) error {
+	selector := &process.ProcessSelector{Selector: &process.ProcessSelector_Pid{Pid: pid}}
+	for len(data) > 0 {
+		n := min(len(data), stdinChunkBytes)
+		req := connect.NewRequest(&process.SendInputRequest{
+			Process: selector,
+			Input:   &process.ProcessInput{Input: &process.ProcessInput_Stdin{Stdin: data[:n]}},
+		})
+		req.Header().Set("Authorization", envdBasicAuth("user"))
+		if _, err := client.SendInput(ctx, req); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	req := connect.NewRequest(&process.CloseStdinRequest{Process: selector})
+	req.Header().Set("Authorization", envdBasicAuth("user"))
+	_, err := client.CloseStdin(ctx, req)
+	return err
 }
 
 func parseInstanceID(instanceID string) (sandboxID, clientID string, err error) {

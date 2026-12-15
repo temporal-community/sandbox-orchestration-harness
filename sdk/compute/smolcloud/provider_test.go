@@ -3,13 +3,17 @@ package smolcloud
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 )
 
@@ -17,6 +21,7 @@ func TestCloudLifecycleAndSnapshot(t *testing.T) {
 	t.Setenv("SMOL_CLOUD_TOKEN", "test-token")
 	calls := []string{}
 	var created, restored map[string]any
+	var execed [][]string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer test-token" {
 			t.Error("missing auth")
@@ -40,9 +45,7 @@ func TestCloudLifecycleAndSnapshot(t *testing.T) {
 				Command []string `json:"command"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if len(body.Command) != 3 || body.Command[2] != "exit 7" {
-				t.Errorf("unexpected command: %v", body.Command)
-			}
+			execed = append(execed, body.Command)
 			fmt.Fprint(w, `{"stdout":"hello","stderr":"oops","exitCode":7}`)
 		case "POST /v1/machines/mach-original/checkpoints":
 			fmt.Fprint(w, `{"id":"cp-123"}`)
@@ -77,9 +80,18 @@ func TestCloudLifecycleAndSnapshot(t *testing.T) {
 	if created["network"].(map[string]any)["mode"] != "blocked" || created["forkable"] != nil || created["branchable"] != true || created["resources"].(map[string]any)["cpus"] != float64(1) {
 		t.Fatal("unexpected sandbox defaults or missing checkpoint support")
 	}
-	result, err := p.ExecuteCommand(ctx, status, "exit 7")
+	result, err := p.ExecuteCommand(ctx, status, "exit 7", nil)
 	if err != nil || result.ExitCode != 7 || result.Stdout != "hello" || result.Stderr != "oops" {
 		t.Fatalf("exec: %v %v", result, err)
+	}
+	if _, err := p.ExecuteCommand(ctx, status, "printf", &command.Options{Args: []string{"%s", "a b"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ExecuteCommand(ctx, status, "true", &command.Options{Args: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]string{{"/bin/sh", "-lc", "exit 7"}, {"printf", "%s", "a b"}, {"true"}}; !reflect.DeepEqual(execed, want) {
+		t.Fatalf("exec commands = %q, want %q", execed, want)
 	}
 	if err := p.Suspend(ctx, status); err != nil {
 		t.Fatal(err)
@@ -436,5 +448,29 @@ func TestRestoreRequestsNetworkPolicy(t *testing.T) {
 	}
 	if !instance.(*provider).sameNetwork(policy) {
 		t.Fatalf("restore policy missing: %+v", policy)
+	}
+}
+
+func TestExecuteCommandRefusesWorkingDirectory(t *testing.T) {
+	_, err := (&provider{}).ExecuteCommand(context.Background(), &compute.ProviderStatus{}, "ls", &command.Options{WorkingDirectory: "/work"})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"working_directory"}) {
+		t.Fatalf("err = %v, want unsupported working_directory", err)
+	}
+}
+
+func TestExecuteCommandRefusesEnv(t *testing.T) {
+	_, err := (&provider{}).ExecuteCommand(context.Background(), &compute.ProviderStatus{}, "ls", &command.Options{Env: map[string]string{"FOO": "bar"}})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"env"}) {
+		t.Fatalf("err = %v, want unsupported env", err)
+	}
+}
+
+func TestExecuteCommandRefusesStdin(t *testing.T) {
+	_, err := (&provider{}).ExecuteCommand(context.Background(), &compute.ProviderStatus{}, "ls", &command.Options{Stdin: []byte("in")})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"stdin"}) {
+		t.Fatalf("err = %v, want unsupported stdin", err)
 	}
 }

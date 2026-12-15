@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 )
 
@@ -234,7 +235,13 @@ func (p *provider) DeleteSnapshot(ctx context.Context, snapshot *compute.Provide
 	return err
 }
 
-func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string) (*compute.CommandResult, error) {
+// supportedOptions are the command options this provider honors.
+const supportedOptions = command.Args
+
+func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (*compute.CommandResult, error) {
+	if err := compute.RefuseUnsupportedOptions(options, providerType, supportedOptions); err != nil {
+		return nil, err
+	}
 	id, err := p.machineID(status)
 	if err != nil {
 		return nil, err
@@ -249,7 +256,11 @@ func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderS
 		StdoutTruncated bool   `json:"stdoutTruncated"`
 		StderrTruncated bool   `json:"stderrTruncated"`
 	}
-	body := map[string]any{"command": []string{"/bin/sh", "-lc", cmd}}
+	argv := []string{"/bin/sh", "-lc", cmd}
+	if options != nil && options.Args != nil {
+		argv = append([]string{cmd}, options.Args...)
+	}
+	body := map[string]any{"command": argv}
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := int(time.Until(deadline).Seconds())
 		if remaining < 1 {

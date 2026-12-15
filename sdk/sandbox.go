@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,10 +10,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 	wfIface "github.com/temporal-community/sandbox-orchestration-harness/sdk/workflow"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 )
 
@@ -115,6 +118,14 @@ type ExecuteCommandOption func(*executeCommandConfig)
 
 type executeCommandConfig struct {
 	disableAutoResume bool // zero value = auto-resume enabled
+	options           *command.Options
+}
+
+func (c *executeCommandConfig) commandOptions() *command.Options {
+	if c.options == nil {
+		c.options = &command.Options{}
+	}
+	return c.options
 }
 
 // DisableAutoResume opts out of automatic sandbox resume before command execution.
@@ -122,6 +133,35 @@ type executeCommandConfig struct {
 // option to receive an error instead.
 func DisableAutoResume() ExecuteCommandOption {
 	return func(c *executeCommandConfig) { c.disableAutoResume = true }
+}
+
+// WithWorkingDirectory runs the command in dir inside the sandbox instead of the
+// provider's default working directory.
+func WithWorkingDirectory(dir string) ExecuteCommandOption {
+	return func(c *executeCommandConfig) { c.commandOptions().WorkingDirectory = dir }
+}
+
+// WithEnv adds environment variables to the sandbox's own for the command, merging repeated calls.
+// Values are stored in workflow history, so encrypt payloads with a codec before passing secrets.
+func WithEnv(env map[string]string) ExecuteCommandOption {
+	return func(c *executeCommandConfig) {
+		opts := c.commandOptions()
+		if opts.Env == nil {
+			opts.Env = make(map[string]string, len(env))
+		}
+		maps.Copy(opts.Env, env)
+	}
+}
+
+// WithStdin writes data to the command's stdin and then closes stdin.
+// The data is stored in workflow history, so encrypt payloads with a codec before passing secrets.
+func WithStdin(data []byte) ExecuteCommandOption {
+	return func(c *executeCommandConfig) { c.commandOptions().Stdin = bytes.Clone(data) }
+}
+
+// WithArgs runs the command as a program with args as its arguments, without a shell.
+func WithArgs(args ...string) ExecuteCommandOption {
+	return func(c *executeCommandConfig) { c.commandOptions().Args = append([]string{}, args...) }
 }
 
 // SandboxOption is a functional option for NewSandbox.
@@ -169,6 +209,10 @@ func (b *sandboxBase) ExecuteCommand(ctx workflow.Context, cmd string, opts ...E
 	for _, o := range opts {
 		o(cfg)
 	}
+	// The command is checked here too, because payload encoding replaces invalid UTF-8 before the sandbox sees it.
+	if err := command.Validate(cmd, cfg.options); err != nil {
+		return nil, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidArgument", err)
+	}
 	updateID, err := sideEffectUUID(ctx)
 	if err != nil {
 		return nil, err
@@ -177,7 +221,7 @@ func (b *sandboxBase) ExecuteCommand(ctx workflow.Context, cmd string, opts ...E
 	err = workflow.ExecuteActivity(
 		workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: 20 * time.Minute}),
 		b.activities.SendSandboxExecuteCommand,
-		SendSandboxExecuteCommandInput{UpdateID: updateID, SandboxID: b.sandboxID, Command: cmd, DisableAutoResume: cfg.disableAutoResume},
+		SendSandboxExecuteCommandInput{UpdateID: updateID, SandboxID: b.sandboxID, Command: cmd, DisableAutoResume: cfg.disableAutoResume, Options: cfg.options},
 	).Get(ctx, &result)
 	if err != nil {
 		return nil, err

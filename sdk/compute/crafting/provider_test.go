@@ -2,12 +2,15 @@ package crafting
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	crafting "github.com/crafting-demo/lightweight-go-client"
 	"github.com/crafting-demo/lightweight-go-client/craftingtest"
 
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 )
 
@@ -173,12 +176,27 @@ func TestExecuteCommandReportsExitCodeAsResult(t *testing.T) {
 		OnExec("build output", "warning: deprecated", 2)
 	p := testProvider(t, runner, nil)
 
-	res, err := p.ExecuteCommand(context.Background(), &compute.ProviderStatus{InstanceID: "lab/tsp-abc"}, "make build")
+	res, err := p.ExecuteCommand(context.Background(), &compute.ProviderStatus{InstanceID: "lab/tsp-abc"}, "make build", nil)
 	if err != nil {
 		t.Fatalf("a failing command should not be an error: %v", err)
 	}
 	if res.ExitCode != 2 || res.Stdout != "build output" || res.Stderr != "warning: deprecated" {
 		t.Errorf("result = %+v, want the command's own output and exit code", res)
+	}
+}
+
+// The command's working directory overrides the configured one.
+func TestExecuteCommandWorkingDirectory(t *testing.T) {
+	runner := craftingtest.NewRunner().
+		On("sandbox show", craftingtest.RunningState(), nil).
+		OnExec("done", "", 0)
+	p := testProvider(t, runner, nil)
+
+	if _, err := p.ExecuteCommand(context.Background(), &compute.ProviderStatus{InstanceID: "lab/tsp-abc"}, "ls", &command.Options{WorkingDirectory: "/work"}); err != nil {
+		t.Fatal(err)
+	}
+	if runner.ArgsFor("exec", "-w /work") == nil {
+		t.Errorf("calls = %v, want exec with -w /work", runner.Calls())
 	}
 }
 
@@ -190,7 +208,7 @@ func TestExecuteCommandResumesSuspendedSandboxFirst(t *testing.T) {
 		OnExec("done", "", 0)
 	p := testProvider(t, runner, nil)
 
-	if _, err := p.ExecuteCommand(context.Background(), &compute.ProviderStatus{InstanceID: "lab/tsp-abc"}, "ls"); err != nil {
+	if _, err := p.ExecuteCommand(context.Background(), &compute.ProviderStatus{InstanceID: "lab/tsp-abc"}, "ls", nil); err != nil {
 		t.Fatal(err)
 	}
 	if runner.ArgsFor("sandbox", "resume") == nil {
@@ -274,7 +292,7 @@ func TestConfigReachesTheCommandLine(t *testing.T) {
 		}
 	}
 
-	if _, err := p.ExecuteCommand(context.Background(), &compute.ProviderStatus{InstanceID: "lab/tsp-abc"}, "ls"); err != nil {
+	if _, err := p.ExecuteCommand(context.Background(), &compute.ProviderStatus{InstanceID: "lab/tsp-abc"}, "ls", nil); err != nil {
 		t.Fatal(err)
 	}
 	exec := runner.JoinedArgsFor("exec")
@@ -299,4 +317,46 @@ func contains(haystack []string, needle string) bool {
 		}
 	}
 	return false
+}
+
+func TestExecuteCommandRefusesEnv(t *testing.T) {
+	runner := craftingtest.NewRunner()
+	p := testProvider(t, runner, nil)
+
+	_, err := p.ExecuteCommand(context.Background(), &compute.ProviderStatus{InstanceID: "lab/tsp-abc"}, "ls", &command.Options{Env: map[string]string{"FOO": "bar"}})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"env"}) {
+		t.Fatalf("err = %v, want unsupported env", err)
+	}
+	if len(runner.Calls()) != 0 {
+		t.Errorf("calls = %v, want none", runner.Calls())
+	}
+}
+
+func TestExecuteCommandRefusesStdin(t *testing.T) {
+	runner := craftingtest.NewRunner()
+	p := testProvider(t, runner, nil)
+
+	_, err := p.ExecuteCommand(context.Background(), &compute.ProviderStatus{InstanceID: "lab/tsp-abc"}, "ls", &command.Options{Stdin: []byte("in")})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"stdin"}) {
+		t.Fatalf("err = %v, want unsupported stdin", err)
+	}
+	if len(runner.Calls()) != 0 {
+		t.Errorf("calls = %v, want none", runner.Calls())
+	}
+}
+
+func TestExecuteCommandRefusesArgs(t *testing.T) {
+	runner := craftingtest.NewRunner()
+	p := testProvider(t, runner, nil)
+
+	_, err := p.ExecuteCommand(context.Background(), &compute.ProviderStatus{InstanceID: "lab/tsp-abc"}, "ls", &command.Options{Args: []string{"-l"}})
+	var unsupported *compute.UnsupportedError
+	if !errors.As(err, &unsupported) || !slices.Equal(unsupported.Options, []string{"args"}) {
+		t.Fatalf("err = %v, want unsupported args", err)
+	}
+	if len(runner.Calls()) != 0 {
+		t.Errorf("calls = %v, want none", runner.Calls())
+	}
 }

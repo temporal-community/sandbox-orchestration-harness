@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/basetenlabs/baseten-go/sandbox"
+	"github.com/temporal-community/sandbox-orchestration-harness/sdk/command"
 	"github.com/temporal-community/sandbox-orchestration-harness/sdk/compute"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
@@ -143,8 +144,14 @@ func (p *provider) DeleteSnapshot(context.Context, *compute.ProviderSnapshot) er
 	return fmt.Errorf("baseten: delete snapshot: %w", errors.ErrUnsupported)
 }
 
-func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string) (_ *compute.CommandResult, err error) {
+// supportedOptions are the command options this provider honors.
+const supportedOptions = command.WorkingDirectory | command.Env | command.Stdin
+
+func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderStatus, cmd string, options *command.Options) (_ *compute.CommandResult, err error) {
 	defer finalClientError(&err)
+	if err := compute.RefuseUnsupportedOptions(options, providerType, supportedOptions); err != nil {
+		return nil, err
+	}
 	name, err := instanceName(status)
 	if err != nil {
 		return nil, err
@@ -152,6 +159,11 @@ func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderS
 	// KeepAlive holds off standby while the command runs, and Timeout kills it
 	// when the activity's deadline passes.
 	request := sandbox.ProcessExecOptions{Command: cmd, KeepAlive: true}
+	if options != nil {
+		request.WorkingDir = options.WorkingDirectory
+		request.Env = options.Env
+		request.Stdin = options.Stdin != nil
+	}
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline).Truncate(time.Second)
 		if remaining < time.Second {
@@ -167,9 +179,14 @@ func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderS
 	// Start the command and poll it rather than holding one request open: the
 	// edge ends long requests, and process status responses truncate output,
 	// so the output is read from the logs afterwards.
-	command, err := startOnce(ctx, processes, request)
+	command, started, err := startOnce(ctx, processes, request)
 	if err != nil {
 		return nil, fmt.Errorf("baseten: execute command: %w", err)
+	}
+	if request.Stdin {
+		if err := deliverStdin(ctx, processes, command, started, options.Stdin); err != nil {
+			return nil, err
+		}
 	}
 	// Wait rides out transient errors itself until the activity's deadline.
 	process, err := processes.Wait(ctx, sandbox.ProcessWaitOptions{Identifier: command, Timeout: -1, PollInterval: 250 * time.Millisecond})
@@ -200,18 +217,63 @@ func (p *provider) ExecuteCommand(ctx context.Context, status *compute.ProviderS
 	return result, nil
 }
 
-// startOnce starts the command once per activity and returns its process name.
+// stdinDelivered is the heartbeat detail recording that a process received all its stdin.
+type stdinDelivered struct {
+	Process string `json:"process"`
+}
+
+// deliverStdin sends stdin to a process this attempt started, and records delivery so a later attempt can wait for it.
+// A process an earlier attempt started without recording delivery is killed, since it may be waiting for input no attempt can resend.
+func deliverStdin(ctx context.Context, processes *sandbox.ProcessService, name string, started bool, data []byte) error {
+	if !started {
+		var delivered stdinDelivered
+		if activity.IsActivity(ctx) && activity.HasHeartbeatDetails(ctx) && activity.GetHeartbeatDetails(ctx, &delivered) == nil && delivered.Process == name {
+			return nil
+		}
+		_ = processes.Kill(context.WithoutCancel(ctx), sandbox.ProcessKillOptions{Identifier: name})
+		return outcomeUnknown("an earlier attempt started the command but may not have delivered its stdin")
+	}
+	if err := writeStdin(ctx, processes, name, data); err != nil {
+		// A process that has exited stopped reading, as a command may before the end of its input.
+		if info, getErr := processes.Get(ctx, sandbox.ProcessGetOptions{Identifier: name}); getErr != nil || info.Status == sandbox.ProcessStatusRunning {
+			_ = processes.Kill(context.WithoutCancel(ctx), sandbox.ProcessKillOptions{Identifier: name})
+			return outcomeUnknown(fmt.Sprintf("sending stdin failed: %v", err))
+		}
+	}
+	if activity.IsActivity(ctx) {
+		activity.RecordHeartbeat(ctx, stdinDelivered{Process: name})
+	}
+	return nil
+}
+
+// outcomeUnknown reports a command that may have run, possibly with partial stdin, and was killed.
+func outcomeUnknown(reason string) error {
+	return temporal.NewNonRetryableApplicationError("baseten: command killed; it may have run, so it is not retried: "+reason, compute.ErrorTypeCommandOutcomeUnknown, nil)
+}
+
+// writeStdin writes data to the named process, if any, and closes its stdin.
+func writeStdin(ctx context.Context, processes *sandbox.ProcessService, name string, data []byte) error {
+	if len(data) > 0 {
+		if err := processes.WriteStdin(ctx, sandbox.ProcessWriteStdinOptions{Identifier: name, Data: data}); err != nil {
+			return err
+		}
+	}
+	return processes.CloseStdin(ctx, sandbox.ProcessCloseStdinOptions{Identifier: name})
+}
+
+// startOnce starts the command once per activity and returns its process name
+// and whether this call started it.
 // Every attempt of an activity names its process alike, so an attempt that
 // follows a lost response, a failed poll or a worker restart waits for the
 // command an earlier attempt started rather than run it again. Outside an
 // activity the sandbox names the process.
-func startOnce(ctx context.Context, processes *sandbox.ProcessService, request sandbox.ProcessExecOptions) (string, error) {
+func startOnce(ctx context.Context, processes *sandbox.ProcessService, request sandbox.ProcessExecOptions) (string, bool, error) {
 	if !activity.IsActivity(ctx) {
 		process, err := processes.Exec(ctx, request)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
-		return process.Name, nil
+		return process.Name, true, nil
 	}
 	info := activity.GetInfo(ctx)
 	sum := sha256.Sum256([]byte(strings.Join([]string{info.WorkflowExecution.ID, info.WorkflowExecution.RunID, info.ActivityID, info.ActivityRunID}, "\x00")))
@@ -220,18 +282,18 @@ func startOnce(ctx context.Context, processes *sandbox.ProcessService, request s
 		// The sandbox would start a second process under the name of one that
 		// has exited, so look for it first.
 		if _, err := processes.Get(ctx, sandbox.ProcessGetOptions{Identifier: request.Name}); !isStatus(err, http.StatusNotFound) {
-			return request.Name, err
+			return request.Name, false, err
 		}
 		// Exec sends the request once: the command may have side effects even
 		// when its response is lost.
 		_, err := processes.Exec(ctx, request)
 		if err == nil || !transient(err) {
-			return request.Name, err
+			return request.Name, err == nil, err
 		}
 		// The command may have started before its response was lost.
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", false, ctx.Err()
 		case <-time.After(delay):
 		}
 	}

@@ -1,2 +1,3 @@
 examples/*/starter
 examples/*/worker
+.env

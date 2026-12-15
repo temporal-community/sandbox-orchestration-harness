@@ -21,7 +21,7 @@ const (
 type Operation string
 
 const (
-	OperationCommand        Operation = "command"
+	OperationExec           Operation = "exec"
 	OperationStop           Operation = "stop"
 	OperationSuspend        Operation = "suspend"
 	OperationResume         Operation = "resume"
@@ -54,7 +54,7 @@ func (p ExecutionPolicy) ValidateOperation(operation Operation) error {
 		return fmt.Errorf("compute: unknown lifecycle policy %q", p.Lifecycle)
 	}
 	switch operation {
-	case OperationCommand, OperationStop:
+	case OperationExec, OperationStop:
 		return nil
 	case OperationSuspend, OperationResume, OperationSnapshot, OperationRestore, OperationDeleteSnapshot:
 	default:
@@ -72,7 +72,7 @@ func (p ExecutionPolicy) ValidateOperation(operation Operation) error {
 // ValidateInitial checks the actual controller options before a resource is allocated.
 // Fresh lifecycle requires NoIdleTimeout because it permits no idle suspension.
 func (p ExecutionPolicy) ValidateInitial(options InitialOptions) error {
-	if err := p.ValidateOperation(OperationCommand); err != nil {
+	if err := p.ValidateOperation(OperationExec); err != nil {
 		return err
 	}
 	if p.Lifecycle == LifecycleFresh && options.IdleTimeout != NoIdleTimeout {
@@ -121,7 +121,7 @@ func ResolvePolicy(details ProviderDetails) (ExecutionPolicy, error) {
 	if err != nil {
 		return ExecutionPolicy{}, err
 	}
-	if err := policy.ValidateOperation(OperationCommand); err != nil {
+	if err := policy.ValidateOperation(OperationExec); err != nil {
 		return ExecutionPolicy{}, err
 	}
 	return policy, nil

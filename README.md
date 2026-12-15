@@ -4,7 +4,12 @@ A Go example for running shell commands inside ephemeral, isolated compute envir
 
 ## v2 Development
 
-Version 2 of the Sandbox Orchestraion Harness is under active development on the main branch and may break compatibility with v1.
+Version 2 of the Sandbox Orchestration Harness is under active development on the main branch. It is a clean break from v1 and is not compatible with it:
+
+- Sandbox workflows started on v1 can't be replayed or continued by v2 Workers. Let them finish on v1 Workers.
+- Don't run v1 and v2 Workers on the same Task Queue. Use Worker Versioning to keep each sandbox workflow and its activities on the version that started it.
+- Workflow, update, activity and error payloads have changed. Callers must move to v2 at the same time as their Workers.
+
 For Version 1, please continue to use the [v1 branch](https://github.com/temporal-community/sandbox-orchestration-harness/tree/v1).
 
 ## Architecture
@@ -78,6 +83,41 @@ sandbox.NewSandbox(ctx, provider,
     sandbox.WithSnapshot(snap),                       // start from a previously taken snapshot
 )
 ```
+
+### Command options
+
+```go
+result, err := sbx.ExecuteCommand(ctx, "make test",
+    sandbox.WithWorkingDirectory("/workspace/app"),   // run in this directory instead of the provider's default
+    sandbox.WithEnv(map[string]string{"CI": "true"}), // add to the sandbox's own environment
+    sandbox.WithStdin([]byte("y\n")),                 // write to stdin, then close it
+)
+
+// Run a program directly, without a shell; the command is the program and each argument is passed as-is.
+result, err = sbx.ExecuteCommand(ctx, "grep", sandbox.WithArgs("-r", "TODO: fix $HOME", "src"))
+```
+
+Each provider either honors an option or refuses it; none are ignored. See [Command option support](#command-option-support) for which providers honor which options.
+
+Options are checked before anything is sent to the sandbox. An invalid option fails with a non-retryable `ApplicationError` of type `InvalidArgument`:
+
+- The working directory must be an absolute path.
+- Environment variable names must match `^[A-Za-z_][A-Za-z0-9_]*$`.
+- The command, working directory, environment values and arguments must be valid UTF-8 without NUL bytes.
+- With args, the command must name a program.
+- Stdin is limited to 256 KiB (`command.MaxStdinBytes`). Stdin is recorded in workflow history, in both the calling workflow and the sandbox workflow, so it counts toward their history size limits. Larger payloads should use the (forthcoming) Process API. An empty slice closes stdin without writing to it.
+
+A provider that can't honor an option fails the command with a non-retryable `ApplicationError` of type `Unsupported` (`compute.ErrorTypeUnsupported`), before the command runs. `sandbox.AsUnsupported` returns its details:
+
+```go
+result, err := sbx.ExecuteCommand(ctx, "make test", sandbox.WithStdin(input))
+if details, ok := sandbox.AsUnsupported(err); ok {
+    // details.Operation is compute.OperationExec, details.Options is []string{"stdin"},
+    // and details.Provider names the provider that refused.
+}
+```
+
+_Important:_ Environment values and stdin are stored in the workflow history of both the calling workflow and the sandbox workflow. To pass secrets, encrypt payloads with a [payload codec](https://docs.temporal.io/payload-codec).
 
 ### Suspend and resume
 
@@ -165,6 +205,32 @@ Providers without native Suspend/Resume (Modal, GKE) automatically get suspend s
 
 ¶ Blaxel snapshots are in private preview and must be enabled for the workspace. In workspaces without them, `Snapshot`, `StartFromSnapshot` and `DeleteSnapshot` return `ErrUnsupported`.
 
+### Command option support
+
+✓ means the provider passes the option to its own API. A blank cell means the provider refuses the option with an `Unsupported` error. Future versions
+of this harness will add the option to emulate unsupported options when possible.
+
+| Provider            | Working directory | Env | Stdin | Args |
+| ------------------- | :---------------: | :-: | :---: | :--: |
+| Crafting            |        ✓\*        |     |       |      |
+| Smol Machines Cloud |                   |     |       |  ✓   |
+| E2B                 |         ✓         |  ✓  |   ✓   |  ✓   |
+| Daytona             |         ✓         |  ✓  |       |      |
+| AgentCore Runtime   |                   |     |       |      |
+| Modal               |         ✓         |  ✓  |   ✓   |  ✓   |
+| GKE Agent Sandbox   |                   |     |       |      |
+| Blaxel              |         ✓         |  ✓  |       |      |
+| Baseten Sandboxes   |         ✓         |  ✓  |   ✓   |      |
+
+\* A command's working directory overrides the provider's configured `exec-dir`.
+
+#### Notes
+
+- GKE gains working directory and env support with the agent-sandbox v1.0 client. This is a non-trivial upgrade to the currently-used version and will land in a future update.
+- Smol Machines Cloud runs commands without args in a login shell (`/bin/sh -lc`), so profile settings such as `PATH` apply. With args the program runs directly and they don't.
+- Baseten runs each command at most once, even across activity retries. If a retry can't confirm that an earlier attempt delivered the command's stdin, or sending stdin fails while the command is running, it kills the command and fails with a non-retryable `ApplicationError` of type `CommandOutcomeUnknown` (`compute.ErrorTypeCommandOutcomeUnknown`). The command may have run, so check its effects before running it again.
+- Blaxel's per-sandbox HTTP API supports stdin, however the SDK has no corresponding method. Until it does stdin will remain unspported here.
+
 ### Provider configuration
 
 **Smol Machines Cloud** — `compute.ProviderTypeSmolCloud`
@@ -244,7 +310,7 @@ The provider is a thin adapter over [`crafting-demo/lightweight-go-client`](http
 | `use-pool`                                      | Claim from a Sandbox Pool for faster starts (default: `auto`)                                                                         |
 | `snapshot-base`                                 | Also capture the workspace root filesystem (default: `false`)                                                                         |
 | `home-includes` / `home-excludes`               | Paths captured in a home snapshot (default: all of `$HOME`)                                                                           |
-| `exec-uid` / `exec-dir`                         | Identity and working directory for commands (default: uid 1000)                                                                       |
+| `exec-uid` / `exec-dir`                         | Identity and default working directory for commands (default: uid 1000); `WithWorkingDirectory` overrides the directory               |
 | `token` / `config-dir`                          | Service-account token and isolated CLI state. Omit `token` when the worker runs inside a Crafting sandbox and already has credentials |
 
 `sdk/compute/crafting/agent-sandbox.yaml` is a reference template with a workspace and a Postgres dependency. Create it once per organization:
@@ -265,7 +331,7 @@ export SANDBOX_PROVIDER_CONFIG='{"template":"agent-sandbox","workspace":"dev","d
 | Key           | Description                                                  |
 | ------------- | ------------------------------------------------------------ |
 | `template-id` | E2B sandbox template ID. API key is read from `E2B_API_KEY`. |
-| `timeout`     | Sandbox timeout in seconds (default: 3600)                   |
+| `lifetime`    | Sandbox maximum lifetime as a Go duration (default: `1h`). Replaces the `timeout` setting from v1. |
 
 **Daytona** — `compute.ProviderTypeDaytona`
 
@@ -282,10 +348,11 @@ export SANDBOX_PROVIDER_CONFIG='{"template":"agent-sandbox","workspace":"dev","d
 
 **Modal** — `compute.ProviderTypeModal`
 
-| Key        | Description                                          |
-| ---------- | ---------------------------------------------------- |
-| `image`    | Container image reference (required)                 |
-| `app-name` | Modal app name (default: `temporal-sandbox-example`) |
+| Key        | Description                                                                     |
+| ---------- | ------------------------------------------------------------------------------- |
+| `image`    | Container image reference (required)                                            |
+| `app-name` | Modal app name (default: `temporal-sandbox-example`)                            |
+| `lifetime` | Sandbox maximum lifetime as a Go duration, up to `24h` (default: `24h`) |
 
 **GKE Agent Sandbox** — `compute.ProviderTypeGKEAgentSandbox`
 
@@ -408,6 +475,7 @@ to `compute.ProviderTypeBaseten` with `"image": "baseten/base-image:latest"`.
 
 1. Create a package under `sdk/compute/<name>/`.
 2. Implement `compute.Provider`. Return `errors.ErrUnsupported` for unimplemented operations.
+   Declare the command options the provider honors, such as `const supportedOptions = command.WorkingDirectory | command.Env` (or `command.NoOptions`). `ExecuteCommand` starts with `compute.RefuseUnsupportedOptions(options, myType, supportedOptions)`, so any other option is refused before the provider is contacted. Pass each honored option to the provider's API.
 3. Call `compute.Register(myType, constructor)` in an `init()` function.
 4. Blank-import the package wherever you register workers.
 
