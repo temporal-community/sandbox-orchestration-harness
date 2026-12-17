@@ -1,0 +1,7 @@
+{
+  "include": ["connector.py", "native_workflow.py", "run_worker.py", "tests/types/valid.py"],
+  "extraPaths": ["."],
+  "pythonVersion": "3.12",
+  "venvPath": ".",
+  "venv": ".venv"
+}

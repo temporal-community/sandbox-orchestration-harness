@@ -4,6 +4,8 @@ A Go example for running shell commands inside ephemeral, isolated compute envir
 
 ## Architecture
 
+The [agent runtime integration examples](examples/agent-runtime-integration/README.md) connect native Claude execution to harness-owned local Docker compute. The [native Skill demo](examples/agent-runtime-integration/native-skill-demo/README.md) is a fixed workload. The [Agent Kit demo](examples/agent-runtime-integration/agent-kit-demo/README.md) accepts caller configuration and supplies an outside live event consumer. Their parent guide explains ownership, existing upstream tooling, synthetic proof and limits.
+
 The repository is a Go workspace with one library module and several example modules:
 
 | Module | Role |
@@ -408,7 +410,7 @@ to `compute.ProviderTypeBaseten` with `"image": "baseten/base-image:latest"`.
 
 ## Examples
 
-Each example is a self-contained Go module with a `starter` binary and a `worker` binary.
+The lifecycle examples below are self-contained Go modules with `starter` and `worker` binaries. The [agent runtime integration examples](examples/agent-runtime-integration/README.md) have separate Go/Python setup and native execution instructions.
 
 | Example | What it shows |
 |---------|---------------|
@@ -431,7 +433,7 @@ Each example is a self-contained Go module with a `starter` binary and a `worker
 **Build**
 
 ```sh
-make bins   # builds starter and worker binaries for all examples
+make bins   # builds starter and worker binaries for the lifecycle examples
 ```
 
 Or build a single example:
@@ -484,6 +486,10 @@ sdk/
     activities.go         # StartSandbox, StopSandbox, Suspend/Resume/Snapshot/ExecuteCommand
 
 examples/
+  agent-runtime-integration/
+    README.md             # Native execution, ownership and proof boundaries
+    native-skill-demo/    # Fixed Skill/helper workload
+    agent-kit-demo/       # Configurable typed operation and outside live consumer
   auto-suspend/
   database-fork/
   detached-sandbox/
