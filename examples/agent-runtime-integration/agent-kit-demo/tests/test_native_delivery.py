@@ -19,28 +19,215 @@ from temporalio.converter import DataConverter
 from native_capture import CaptureService, CaptureStore, capture_path
 from native_observer import NativeRecord
 from test_browser_readiness import BrowserReadinessTests
+import console
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "support"))
 from claude_terminal.transcript import Transcript
 
 
+class NativeProxyTests(unittest.TestCase):
+    """Check exact admission and proxying without direct archive file access."""
+
+    setUp = BrowserReadinessTests.setUp
+
+    def test_exact_admission_and_rejected_requests(self):
+        route = "/demo/native-admission/" + self.child
+        self.assertEqual(self.client.get(route, params={"run_id": "child-run"}).json(),
+                         {"job_id": self.identity, "workflow_id": self.child, "run_id": "child-run"})
+        self.assertEqual(self.client.get(route, params={"run_id": "wrong"}).status_code, 409)
+        self.description.run_id = "wrong"
+        self.assertEqual(self.client.get(route, params={"run_id": "child-run"}).status_code, 409)
+        self.assertEqual(self.client.get("/demo/native/" + self.child).status_code, 409)
+        self.assertEqual(self.client.get("/demo/native/unknown").status_code, 404)
+        self.assertEqual(self.client.get("/demo/native/" + self.child, params={"source": "wrong"}).status_code, 400)
+        self.assertEqual(self.client.get("/demo/native-subscriptions").json()["subscriptions"], [])
+
+    def test_proxy_preserves_lines_and_exact_cursor(self):
+        lines = ['{"source":"capture-v1","offset":17,"record":{"message_json":"hello"}}',
+                 '{"state":"source-ended","next_offset":18}']
+        response = Mock()
+        async def content():
+            for line in lines:
+                yield line
+        response.aiter_lines = content
+        stream = AsyncMock()
+        stream.__aenter__.return_value = response
+        transport = Mock()
+        transport.stream.return_value = stream
+        context = AsyncMock()
+        context.__aenter__.return_value = transport
+        with patch("console.httpx.AsyncClient", return_value=context):
+            result = self.client.get("/demo/native/" + self.child, params={"source": "capture-v1", "from_offset": 17})
+        self.assertEqual(result.text, "\n".join(lines) + "\n")
+        self.assertEqual(transport.stream.call_args.kwargs["params"],
+                         {"source": "capture-v1", "run_id": "child-run", "from_offset": 17})
+        self.assertIn("http://terminal:8002/demo/native/", transport.stream.call_args.args[1])
+        stream.__aexit__.assert_awaited_once()
+
+    def test_unavailable_proxy_is_incomplete(self):
+        with patch("console.httpx.AsyncClient", side_effect=OSError("receiver unavailable")):
+            result = self.client.get("/demo/native/" + self.child, params={"source": "capture-v1"})
+        self.assertEqual(json.loads(result.text)["state"], "incomplete")
+
+    def test_legacy_global_cursor_requires_remote_gap_free_mirror_proof(self):
+        def source(count):
+            stream = Mock()
+            async def records(*args, **kwargs):
+                for index in range(count):
+                    yield SimpleNamespace(offset=17 + index * 2,
+                        data=NativeRecord("output", self.child, "child-run", "connection", index + 1, "null", '{"type":"future"}'))
+            stream.subscribe.side_effect = records
+            return stream
+        for mirror, gap, count, expected in (("caught-up", False, 2, "source-ended"),
+                ("undeliverable", False, 187, "incomplete"), ("pending", False, 0, "incomplete"),
+                ("disabled", False, 0, "incomplete"), ("caught-up", True, 0, "incomplete")):
+            stream = source(count)
+            status = {"capture_state": "sealed", "gap": gap, "mirror_state": mirror}
+            with self.subTest(mirror=mirror, gap=gap), patch("console.WorkflowStreamClient", return_value=stream), patch("console.terminal_capture_status", AsyncMock(return_value=status)):
+                response = self.client.get("/demo/native/" + self.child, params={"from_offset": 17})
+            rows = [json.loads(line) for line in response.text.splitlines()]
+            self.assertEqual(rows[-1]["state"], expected)
+            self.assertEqual(len([row for row in rows if "record" in row]), count)
+            if count:
+                self.assertEqual(rows[0]["offset"], 17)
+            stream.subscribe.assert_called_once_with("native_claude_records_v1", from_offset=17, result_type=NativeRecord)
+
+
+class NativeSubscriptionLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    """Exercise outer sends and cleanup without creating another receive loop."""
+
+    def scope(self, headers=()):
+        return {"type": "http", "method": "GET", "path": "/demo/native/workflow",
+                "headers": list(headers), "client": ("172.20.0.9", 1234)}
+
+    async def test_record_byte_boundaries_follow_outer_sends_and_ignore_status(self):
+        registry = console.NativeSubscriptions()
+        delivery = console.NativeDelivery("job", "workflow", "run", "capture-v1")
+        sent = []
+
+        async def app(scope, receive, send):
+            scope["native_delivery"] = delivery
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"application/x-ndjson")]})
+            self.assertEqual(len(registry.active), 1)
+            status = delivery.frame('{"state":"capture-status"}\n').encode()
+            native = delivery.frame('{"record":{"text":"é"}}\n', native=True).encode()
+            await send({"type": "http.response.body", "body": status + native[:-1], "more_body": True})
+            self.assertEqual(delivery.generation, 0)
+            await send({"type": "http.response.body", "body": native[-1:], "more_body": True})
+            self.assertEqual(delivery.generation, 1)
+            await send({"type": "http.response.body", "body": delivery.frame('{"state":"capture-status"}\n').encode(), "more_body": True})
+            self.assertEqual(delivery.generation, 1)
+            self.assertEqual(registry.snapshot()["subscriptions"][0]["peer_host"], "172.20.0.9")
+            self.assertEqual((await receive())["type"], "http.disconnect")
+            self.assertEqual(registry.snapshot()["subscriptions"], [])
+            await send({"type": "http.response.body", "body": delivery.frame('{}\n', native=True).encode(), "more_body": False})
+            self.assertEqual(delivery.generation, 1)
+
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                self.assertFalse(registry.active)
+            sent.append(message)
+
+        await console.NativeSubscriptionMiddleware(app, registry)(self.scope(), receive, send)
+        self.assertEqual(b"".join(message.get("body", b"") for message in sent),
+                         '{"state":"capture-status"}\n{"record":{"text":"é"}}\n{"state":"capture-status"}\n{}\n'.encode())
+
+    async def test_final_exit_error_and_cancellation_close_only_their_request(self):
+        for failure in (None, OSError("send failed"), asyncio.CancelledError()):
+            registry = console.NativeSubscriptions()
+            delivery = console.NativeDelivery("job", "workflow", "run", "capture-v1")
+
+            async def app(scope, receive, send):
+                scope["native_delivery"] = delivery
+                await send({"type": "http.response.start", "status": 200,
+                            "headers": [(b"content-type", b"application/x-ndjson")]})
+                await send({"type": "http.response.body", "body": delivery.frame('{}\n', native=True).encode(), "more_body": True})
+
+            async def send(message):
+                if failure is not None and message["type"] == "http.response.body":
+                    raise failure
+
+            async def receive():
+                raise AssertionError("observer must not create another receive loop")
+
+            call = console.NativeSubscriptionMiddleware(app, registry)(self.scope(), receive, send)
+            if failure is None:
+                await call
+                self.assertEqual(delivery.generation, 1)
+            else:
+                with self.assertRaises(type(failure)):
+                    await call
+                self.assertEqual(delivery.generation, 0)
+            self.assertFalse(registry.active)
+
+    async def test_two_subscribers_and_optional_observation_failure_preserve_delivery(self):
+        registry = console.NativeSubscriptions()
+        opened = [asyncio.Event(), asyncio.Event()]
+        close = [asyncio.Event(), asyncio.Event()]
+
+        async def app(scope, receive, send):
+            index = scope["index"]
+            scope["native_delivery"] = console.NativeDelivery("job", "workflow", "run", "capture-v1")
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"application/x-ndjson")]})
+            opened[index].set()
+            await close[index].wait()
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+        async def send(message):
+            pass
+
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        middleware = console.NativeSubscriptionMiddleware(app, registry)
+        tasks = [asyncio.create_task(middleware({**self.scope(), "index": index}, receive, send)) for index in (0, 1)]
+        await asyncio.gather(*(event.wait() for event in opened))
+        ids = set(registry.active)
+        self.assertEqual(len(ids), 2)
+        close[0].set(); await tasks[0]
+        self.assertEqual(len(registry.active), 1)
+        self.assertTrue(set(registry.active) < ids)
+        close[1].set(); await tasks[1]
+        self.assertFalse(registry.active)
+        with patch.object(registry, "opened", side_effect=RuntimeError("optional observation unavailable")):
+            await middleware({**self.scope(), "index": 0}, receive, send)
+
+    def test_registry_and_request_bounds_degrade_metadata_not_native_bytes(self):
+        registry = console.NativeSubscriptions()
+        deliveries = [console.NativeDelivery("job", "workflow", "run", "capture-v1") for _ in range(129)]
+        self.assertTrue(all(registry.opened(row) for row in deliveries[:128]))
+        self.assertFalse(registry.opened(deliveries[-1]))
+        self.assertFalse(registry.snapshot()["complete"])
+        registry.closed(deliveries[-1].identity, True)
+        self.assertTrue(registry.snapshot()["complete"])
+        row = deliveries[0]
+        self.assertEqual([row.frame('é\n', native=True) for _ in range(129)], ['é\n'] * 129)
+        self.assertFalse(row.activity_available)
+        self.assertFalse(row.ends)
+        row.delivered(row.produced_bytes)
+        self.assertEqual(row.generation, 0)
+        self.assertFalse(registry.snapshot()["complete"])
+        registry.closed(row.identity, False)
+        self.assertTrue(registry.snapshot()["complete"])
+
+
 class RequiredMirrorDeliveryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_overlapping_sdk_publications_replay_as_one_legacy_observation(self):
-        """Independent publishers may acknowledge the same committed observation."""
+    async def test_required_retry_publications_replay_as_one_legacy_observation(self):
+        """A retried required Signal retains one observation in the HTTP outbox."""
         with tempfile.TemporaryDirectory() as directory:
             service = CaptureService(Path(directory) / "capture", "required")
             handle = Mock()
             handle.id = "workflow"
             handle.describe = AsyncMock(return_value=SimpleNamespace(status=WorkflowExecutionStatus.RUNNING))
             publications: list[PublishInput] = []
-            both = asyncio.Event()
 
             async def signal(name, batch):
                 publications.append(batch)
-                if len(publications) == 1:
-                    await both.wait()
-                else:
-                    both.set()
 
             handle.signal = AsyncMock(side_effect=signal)
             client = Mock()
@@ -50,15 +237,14 @@ class RequiredMirrorDeliveryTests(unittest.IsolatedAsyncioTestCase):
                        "content": [{"type": "text", "text": "same text"}]}}
             original = NativeRecord("output", "workflow", "run", "connection", 1,
                                     "null", json.dumps(message))
-            service.start(client)
-            try:
-                await service.capture(original)
-                await asyncio.wait_for(both.wait(), 2)
-            finally:
-                await service.close()
+            service.client = client
+            await service.capture(original)
+            await service.publish(original)
             self.assertEqual(len(publications), 2)
             self.assertEqual(len({batch.publisher_id for batch in publications}), 2)
-            self.assertEqual(len(service.store.rows("workflow", "run", 0)), 1)
+            self.assertEqual(len(service.store.entries), 1)
+            self.assertEqual(service.store.entries[0]["record"], asdict(original))
+            self.assertEqual(service.store.entries[0]["mirror_state"], "accepted")
             self.assertEqual(service.store.status("workflow", "run")["mirror_state"], "caught-up")
 
             rows = []
@@ -96,131 +282,3 @@ class RequiredMirrorDeliveryTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "native observation sequence is incomplete"):
                 replay.accept({"offset": 26, "record": asdict(replace(distinct, sequence=4))})
             self.assertEqual(list(replay.records), [17, 19, 23])
-
-
-class NativeDeliveryTests(unittest.TestCase):
-    setUp = BrowserReadinessTests.setUp
-
-    def rows(self, offset=0, source="capture-v1"):
-        response = self.client.get("/demo/native/" + self.child,
-                                   params={"source": source, "from_offset": offset})
-        self.assertEqual(response.status_code, 200)
-        return [json.loads(line) for line in response.text.splitlines()]
-
-    def test_sealed_exact_run_replay_and_resume(self):
-        store = CaptureStore(capture_path())
-        value = NativeRecord("output", self.child, "child-run", "connection", 1, "null", '{"type":"future"}')
-        store.append(value)
-        store.append(replace(value, sequence=2))
-        store.finish(self.child, "child-run", True)
-        rows = self.rows(1)
-        self.assertEqual([row["offset"] for row in rows if "record" in row], [1])
-        self.assertEqual(rows[-1]["state"], "source-ended")
-        self.assertEqual(rows[-1]["mirror_state"], "pending")
-        self.assertTrue(all(row["source"] == "capture-v1" and row["run_id"] == "child-run" for row in rows))
-        self.assertEqual(self.rows(3)[-1]["state"], "incomplete")
-
-    def test_closed_unsealed_missing_disabled_and_storage_failure_are_incomplete(self):
-        self.description.status = WorkflowExecutionStatus.COMPLETED
-        self.assertEqual(self.rows()[-1]["state"], "incomplete")
-        store = CaptureStore(capture_path())
-        self.assertEqual(self.rows()[-1]["capture_state"], "unknown")
-        with patch.dict("os.environ", {"AGENT_KIT_NATIVE_TELEMETRY_POLICY": "disabled"}):
-            self.assertEqual(self.rows()[-1]["capture_state"], "disabled")
-            self.assertEqual(self.rows()[-1]["mirror_state"], "disabled")
-        with patch.object(CaptureStore, "rows", side_effect=OSError("storage failed")):
-            self.assertEqual(self.rows()[-1]["state"], "incomplete")
-
-    def test_unknown_source_rejected(self):
-        response = self.client.get("/demo/native/" + self.child, params={"source": "wrong"})
-        self.assertEqual(response.status_code, 400)
-
-    def mirrored_source(self, count, *, first_offset=0):
-        stream = Mock()
-        async def subscribed(*args, **kwargs):
-            for index in range(count):
-                yield SimpleNamespace(offset=first_offset + index * 2,
-                    data=NativeRecord("output", self.child, "child-run", "connection", index + 1, "null", '{"type":"future"}'))
-        stream.subscribe.side_effect = subscribed
-        return stream
-
-    def test_legacy_187_mirror_rows_cannot_complete_203_canonical_rows(self):
-        self.description.status = WorkflowExecutionStatus.COMPLETED
-        store = CaptureStore(capture_path())
-        for sequence in range(1, 204):
-            store.append(NativeRecord("output", self.child, "child-run", "connection", sequence, "null", '{"type":"future"}'))
-        store.finish(self.child, "child-run", True)
-        for offset in range(203):
-            store.mirrored(self.child, "child-run", offset, "accepted" if offset < 187 else "undeliverable")
-        stream = self.mirrored_source(187)
-        with patch("console.WorkflowStreamClient", return_value=stream):
-            response = self.client.get("/demo/native/" + self.child, params={"from_offset": 0})
-        rows = [json.loads(line) for line in response.text.splitlines()]
-        self.assertEqual(len([row for row in rows if "record" in row]), 187)
-        self.assertEqual(rows[-1]["state"], "incomplete")
-        self.assertIn("source=capture-v1", rows[-1]["error"])
-        self.assertEqual(rows[1]["offset"], 2)
-        self.assertNotIn("source", rows[0])
-        stream.subscribe.assert_called_once_with("native_claude_records_v1", from_offset=0, result_type=NativeRecord)
-
-    def test_legacy_caught_up_sealed_mirror_preserves_global_resume(self):
-        store = CaptureStore(capture_path())
-        for sequence in (1, 2):
-            store.append(NativeRecord("output", self.child, "child-run", "connection", sequence, "null", '{"type":"future"}'))
-            store.mirrored(self.child, "child-run", sequence - 1, "accepted")
-        store.finish(self.child, "child-run", True)
-        stream = self.mirrored_source(2, first_offset=17)
-        with patch("console.WorkflowStreamClient", return_value=stream):
-            rows = self.rows(17, "workflow-stream-v1")
-        self.assertEqual([row["offset"] for row in rows if "record" in row], [17, 19])
-        self.assertEqual(rows[-1]["state"], "source-ended")
-        stream.subscribe.assert_called_once_with("native_claude_records_v1", from_offset=17, result_type=NativeRecord)
-
-    def test_legacy_missing_unknown_pending_gap_and_unavailable_capture_are_incomplete(self):
-        with patch("console.WorkflowStreamClient", return_value=self.mirrored_source(0)):
-            self.assertEqual(self.rows(0, "workflow-stream-v1")[-1]["state"], "incomplete")
-        store = CaptureStore(capture_path())
-        status = store.status(self.child, "child-run")
-        variants = (status,
-                    {**status, "capture_state": "sealed", "gap": False, "mirror_state": "pending"},
-                    {**status, "capture_state": "sealed", "gap": False, "mirror_state": "disabled"},
-                    {**status, "capture_state": "sealed", "gap": True, "mirror_state": "caught-up"})
-        for value in variants:
-            with self.subTest(status=value), patch("console.WorkflowStreamClient", return_value=self.mirrored_source(0)), patch.object(CaptureStore, "status", return_value=value):
-                self.assertEqual(self.rows(0, "workflow-stream-v1")[-1]["state"], "incomplete")
-        with patch("console.WorkflowStreamClient", return_value=self.mirrored_source(0)), patch.object(CaptureStore, "status", side_effect=OSError("capture unavailable")):
-            self.assertEqual(self.rows(0, "workflow-stream-v1")[-1]["state"], "incomplete")
-
-    def test_concurrent_append_and_seal_drains_final_tail_before_actual_consumer_end(self):
-        for initial_count in (0, 1, 127, 128):
-            for execution_status in (WorkflowExecutionStatus.RUNNING, WorkflowExecutionStatus.COMPLETED):
-                with self.subTest(initial_count=initial_count, execution_status=execution_status):
-                    capture_path().unlink(missing_ok=True)
-                    store = CaptureStore(capture_path())
-                    self.description.status = execution_status
-                    value = NativeRecord("output", self.child, "child-run", "connection", 1, "null", '{"type":"future"}')
-                    for sequence in range(1, initial_count + 1):
-                        store.append(replace(value, sequence=sequence), mirror="disabled")
-                    original_rows = CaptureStore.rows
-                    fired = False
-                    def append_and_seal_after_read(current_store, workflow, run, offset):
-                        nonlocal fired
-                        rows = original_rows(current_store, workflow, run, offset)
-                        if not fired:
-                            fired = True
-                            store.append(replace(value, sequence=initial_count + 1), mirror="disabled")
-                            store.finish(self.child, "child-run", True)
-                        return rows
-                    with patch.object(CaptureStore, "rows", append_and_seal_after_read):
-                        rows = self.rows()
-                    records = [row for row in rows if "record" in row]
-                    self.assertEqual([row["offset"] for row in records], list(range(initial_count + 1)))
-                    self.assertEqual(rows[-1]["next_offset"], initial_count + 1)
-                    self.assertEqual(rows[-1]["state"], "source-ended")
-                    self.assertEqual(rows[-1]["mirror_state"], "disabled")
-                    transcript = Transcript()
-                    for row in rows:
-                        transcript.accept(row)
-                    self.assertEqual(len(transcript.records), initial_count + 1)
-                    self.assertTrue(transcript.source_ended)
-                    self.assertEqual(transcript.errors, [])

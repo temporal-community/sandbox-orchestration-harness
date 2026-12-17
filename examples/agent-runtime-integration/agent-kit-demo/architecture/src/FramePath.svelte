@@ -1,16 +1,17 @@
 <script>
-  import { useSvelteFlow, useStore, useNodesInitialized } from '@xyflow/svelte';
+  import { useSvelteFlow, useStore } from '@xyflow/svelte';
+  import {architecture} from './architecture.js';
   let {signature} = $props();
   const {fitBounds} = useSvelteFlow();
   const store = useStore();
-  const nodesInitialized = useNodesInitialized();
   let framed = '';
   $effect(() => {
+    // Projection supplies native dimensions and handles before the viewport is framed.
     const {width,height,viewportInitialized} = store;
-    if (!signature || !viewportInitialized || !nodesInitialized.current || width<=0 || height<=0) return;
+    if (!signature || !viewportInitialized || width<=0 || height<=0) return;
     const key = `${signature}:${width}:${height}`;
     if (key === framed) return;
     framed = key;
-    fitBounds({x:-180,y:-20,width:2460,height:1240},{padding:0.06,duration:0});
+    fitBounds(architecture.frame,{padding:0.06,duration:0});
   });
 </script>

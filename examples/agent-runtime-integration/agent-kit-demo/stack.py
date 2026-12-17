@@ -54,7 +54,7 @@ def prepare(output: Path, port: int, architecture_port: int = 18032, telemetry_p
         raise ValueError("console and architecture ports must be distinct valid TCP ports")
     if telemetry_policy not in ("disabled", "best-effort", "durable", "required"):
         raise ValueError("unknown native telemetry policy")
-    for name in ("jobs", "payloads", "temporal", "observers", "telemetry"):
+    for name in ("jobs", "payloads", "temporal", "observers"):
         (output / name).mkdir()
     (output / "temporal").chmod(0o777)
     (output / "payloads/deployment-id").write_text(project + "\n")
@@ -79,6 +79,8 @@ def prepare(output: Path, port: int, architecture_port: int = 18032, telemetry_p
                 "go_worker_sha256": hashlib.sha256((ROOT / ".build/go-worker").read_bytes()).hexdigest(),
                 "web_lock_sha256": hashlib.sha256((ROOT / "requirements-web.txt").read_bytes()).hexdigest(),
                 "compose_sha256": hashlib.sha256((ROOT / "compose.yaml").read_bytes()).hexdigest(),
+                "terminal_api_lock_sha256": hashlib.sha256((ROOT / "terminal/requirements.txt").read_bytes()).hexdigest(),
+                "terminal_api_sha256": hashlib.sha256((ROOT / "terminal/api.py").read_bytes()).hexdigest(),
                 "terminal_image": json.loads(run([*DOCKER, "image", "inspect", values["AGENT_KIT_TERMINAL_IMAGE"]]))[0]["Id"],
                 "architecture_image": json.loads(run([*DOCKER, "image", "inspect", values["AGENT_KIT_ARCHITECTURE_IMAGE"]]))[0]["Id"]}
     (output / "build-identity.json").write_text(json.dumps(identity, indent=2) + "\n")
@@ -105,11 +107,11 @@ def down(output: Path) -> None:
         remaining = run([*DOCKER, "ps", "-aq", "--filter", "name=^/agent-kit-job-" + identity + "$"])
         if remaining:
             raise RuntimeError(f"owned job container remains for {identity}; control services stay available")
-    run([*compose(output), "logs", "--no-color"], log=output / "services.log")
     project = deployment["AGENT_KIT_PROJECT"]
     terminal_ids = run([*DOCKER, "ps", "-aq", "--no-trunc",
                         "--filter", "label=com.docker.compose.project=" + project,
                         "--filter", "label=com.docker.compose.service=terminal"])
+    terminals = []
     if terminal_ids:
         expected = json.loads((output / "build-identity.json").read_text())["terminal_image"]
         terminals = json.loads(run([*DOCKER, "inspect", *terminal_ids.splitlines()]))
@@ -119,24 +121,59 @@ def down(output: Path) -> None:
                     or labels.get("com.docker.compose.service") != "terminal"
                     or container["Image"] != expected):
                 raise RuntimeError("terminal ownership differs; control services stay available")
-        for container in terminals:
-            identity = container["Id"]
-            try:
-                run([*DOCKER, "stop", identity])
-                if run([*DOCKER, "ps", "-aq", "--filter", "id=" + identity]):
-                    run([*DOCKER, "rm", identity])
-            except subprocess.CalledProcessError:
-                # Docker AutoRemove can finish between the exact-ID operations.
-                if run([*DOCKER, "ps", "-aq", "--filter", "id=" + identity]):
-                    raise
+    run([*compose(output), "stop", "python-worker"])
+    run([*compose(output), "logs", "--no-color"], log=output / "services.log")
+    for container in terminals:
+        identity = container["Id"]
+        try:
+            run([*DOCKER, "stop", identity])
+            if run([*DOCKER, "ps", "-aq", "--filter", "id=" + identity]):
+                run([*DOCKER, "rm", identity])
+        except subprocess.CalledProcessError:
+            # Docker AutoRemove can finish between the exact-ID operations.
+            if run([*DOCKER, "ps", "-aq", "--filter", "id=" + identity]):
+                raise
     run([*compose(output), "--profile", "observers", "down"])
     if run([*DOCKER, "ps", "-aq", "--filter", "label=com.docker.compose.project=" + project]):
         raise RuntimeError("deployment containers remain after shutdown; inspect retained service logs")
     print(f"Stopped {deployment['AGENT_KIT_PROJECT']}; retained {output}")
 
 
+def terminal_image(output: Path) -> str:
+    """Check the prepared image tag without starting or modifying any container."""
+    deployment = json.loads((output / "deployment.json").read_text())
+    expected = json.loads((output / "build-identity.json").read_text())["terminal_image"]
+    images = json.loads(run([*DOCKER, "image", "inspect", deployment["AGENT_KIT_TERMINAL_IMAGE"]]))
+    if len(images) != 1 or images[0]["Id"] != expected:
+        raise RuntimeError("terminal image differs from the prepared image")
+    return expected
+
+
+def terminal_identity(output: Path) -> dict:
+    """Start or validate the exact prepared terminal service before viewer attachment."""
+    deployment = json.loads((output / "deployment.json").read_text())
+    expected = json.loads((output / "build-identity.json").read_text())["terminal_image"]
+    run([*compose(output), "up", "--detach", "--no-deps", "--wait", "--wait-timeout", "60", "terminal"])
+    identity = run([*compose(output), "ps", "--quiet", "terminal"])
+    values = json.loads(run([*DOCKER, "inspect", identity]))
+    if len(values) != 1:
+        raise RuntimeError("terminal service must have one running instance")
+    info = values[0]
+    labels = info["Config"].get("Labels") or {}
+    if (info["Id"] != identity or info["Image"] != expected or not info["State"]["Running"]
+            or labels.get("com.docker.compose.project") != deployment["AGENT_KIT_PROJECT"]
+            or labels.get("com.docker.compose.service") != "terminal"
+            or not labels.get("com.docker.compose.config-hash")):
+        raise RuntimeError("terminal service identity differs from prepared image/project")
+    return info
+
+
 def terminal_preflight(output: Path | None = None) -> tuple[list[str], dict[str, str], webbrowser.BaseBrowser]:
-    """Check the optional viewer and current desktop before admitting any work."""
+    """Check desktop, browser and image prerequisites without starting services.
+
+    A prepared deployment uses only image inspection. Container curses and
+    listener readiness belong to terminal_ready after architecture observation.
+    """
     if not sys.platform.startswith("linux") or not sys.stdin.isatty() or not sys.stdout.isatty():
         raise RuntimeError("demo requires an interactive Linux terminal; run it directly in a terminal")
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
@@ -149,14 +186,8 @@ def terminal_preflight(output: Path | None = None) -> tuple[list[str], dict[str,
         docker = shutil.which(DOCKER[0])
         if docker is None:
             raise RuntimeError("Docker CLI is required for the packaged terminal observer")
-        command = [docker, *compose(output)[1:], "run", "--rm", "--no-deps", "terminal"]
-        check = subprocess.run([docker, *compose(output)[1:], "run", "--rm", "--no-deps", "-T",
-                                "--entrypoint", "python", "terminal", "-c",
-                                "import curses; import claude_terminal.__main__; curses.setupterm(); "
-                                "assert curses.tigetnum('colors') >= 8, 'terminal needs color support'"],
-                               env=environment, capture_output=True, text=True, timeout=30)
-        if check.returncode:
-            raise RuntimeError("container terminal preflight failed: " + check.stderr.strip())
+        terminal_image(output)
+        command = [docker, *compose(output)[1:], "exec", "terminal", "python", "-m", "claude_terminal"]
         try:
             browser = webbrowser.get()
         except webbrowser.Error as error:
@@ -183,6 +214,21 @@ def terminal_preflight(output: Path | None = None) -> tuple[list[str], dict[str,
     if browser.name in ("www-browser", "links", "elinks", "lynx", "w3m"):
         raise RuntimeError("demo requires a graphical browser opener; configure BROWSER")
     return [str(python), "-m", "claude_terminal"], environment, browser
+
+
+def terminal_ready(output: Path, environment: dict[str, str]) -> None:
+    """Start the prepared API, validate its identity and check container curses.
+
+    Call this after architecture page observation in the three-view entry and
+    before job admission. Failure leaves execution services and admission alone.
+    """
+    terminal_identity(output)
+    check = subprocess.run([*compose(output), "exec", "-T", "terminal", "python", "-c",
+                            "import curses; import claude_terminal.__main__; curses.setupterm(); "
+                            "assert curses.tigetnum('colors') >= 8, 'terminal needs color support'"],
+                           env=environment, capture_output=True, text=True, timeout=30)
+    if check.returncode:
+        raise RuntimeError("container terminal preflight failed: " + check.stderr.strip())
 
 
 class _ReadinessExpired(Exception):
@@ -342,6 +388,7 @@ def demo(output: Path, fixture: str, session: str | None = None) -> None:
     """Start the stock browser and passive terminal on one admitted child execution."""
     reconnect = session is not None
     command, environment, _ = terminal_preflight(output)
+    terminal_ready(output, environment)
     deployment = json.loads((output / "deployment.json").read_text())
     base = f"http://127.0.0.1:{deployment['AGENT_KIT_PORT']}"
     print(run([*compose(output), "up", "-d", "--wait", "--wait-timeout", "150"]))
@@ -353,13 +400,13 @@ def demo(output: Path, fixture: str, session: str | None = None) -> None:
     session = expected
     observers = output / "observers"
     observers.mkdir(exist_ok=True)
-    capture = observers / (identity + ".jsonl")
     launch_id = str(uuid.uuid4())
+    capture = Path("/receipts") / (identity + "-" + launch_id + ".jsonl")
     browser_url = base + "/?" + urllib.parse.urlencode({"s": session, "demo_launch": launch_id})
     opener_log = observers / (identity + "-browser-" + launch_id + ".log")
     opener_command = [sys.executable, "-m", "webbrowser", "-n", browser_url]
-    command += ["--compose-console", "--source", "capture-v1", "--url", "http://console:8000", "--session", session,
-                "--capture", "/observers/" + capture.name]
+    command += ["--source", "capture-v1", "--url", "http://127.0.0.1:8002", "--session", session,
+                "--capture", str(capture)]
     receipt = observers / (identity + "-launcher.json")
     details: dict = {"job_id": identity, "session": session, "fixture": fixture, "browser_url": browser_url,
                "launch_id": launch_id, "browser_opener_command": opener_command, "browser_opener_log": str(opener_log),

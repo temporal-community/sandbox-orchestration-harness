@@ -80,7 +80,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(empty.reason, "empty-history-unavailable")
 
     async def test_partial_scan_missing_association_gaps_and_future_cursor(self):
-        unrelated = event(1, "workflow_task_scheduled_event_attributes")
+        unrelated = event(1, "timer_started_event_attributes")
         with patch.object(history, "MAX_PAGES", 1):
             partial = await self.batch([([unrelated], True)])
         self.assertFalse(partial.caught_up)
@@ -93,6 +93,47 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         ahead = await self.batch([([signal(1)], False)], after=9)
         self.assertFalse(ahead.caught_up)
         self.assertEqual(ahead.reason, "cursor-ahead-of-history")
+
+    async def test_valid_history_page_can_exceed_requested_page_size(self):
+        rows = [event(index, "timer_started_event_attributes") for index in range(1, 735)]
+        rows.append(signal(735))
+        batch = await self.batch([(rows, False)], after=700)
+        self.assertTrue(batch.caught_up)
+        self.assertEqual(batch.next_event_id, 735)
+        self.assertEqual([fact.event_id for fact in batch.events], [735])
+        self.assertNotIn("private-payload", json.dumps(batch.json()))
+
+    async def test_event_budget_limits_processing_inside_one_large_page(self):
+        rows = [event(index, "timer_started_event_attributes") for index in range(1, 7)]
+        with patch.object(history, "MAX_EVENTS", 4):
+            batch = await self.batch([(rows, False)])
+        self.assertFalse(batch.caught_up)
+        self.assertEqual((batch.reason, batch.next_event_id, batch.events), ("history-scan-limit", 4, ()))
+
+    async def test_workflow_tasks_keep_normal_sticky_queue_and_public_result_identity(self):
+        rows = [
+            event(1, "workflow_execution_started_event_attributes", task_queue={"name": "agent-kit-go"}),
+            event(2, "workflow_task_scheduled_event_attributes", task_queue={"name": "agent-kit-go"}),
+            event(3, "workflow_task_started_event_attributes", scheduled_event_id=2, identity="worker"),
+            event(4, "workflow_task_completed_event_attributes", scheduled_event_id=2, started_event_id=3, identity="worker"),
+            event(5, "workflow_task_scheduled_event_attributes", task_queue={"name": "sticky-worker", "kind": 2}),
+            event(6, "workflow_task_started_event_attributes", scheduled_event_id=5, identity="worker"),
+            event(7, "workflow_task_failed_event_attributes", scheduled_event_id=5, started_event_id=6, identity="worker"),
+            event(8, "workflow_task_timed_out_event_attributes", scheduled_event_id=5, started_event_id=6),
+        ]
+        batch = await self.batch([(rows, False)], after=2)
+        self.assertEqual([fact.phase for fact in batch.events], ["started", "completed", "scheduled", "started", "failed", "timed-out"])
+        self.assertTrue(all(fact.task_queue == "agent-kit-go" for fact in batch.events))
+        self.assertEqual(batch.events[2].scheduled_task_queue, "sticky-worker")
+        self.assertEqual((batch.events[1].started_event_id, batch.events[1].worker_identity), (3, "worker"))
+        self.assertEqual(batch.events[-1].worker_identity, "")
+        unknown = history.project_event(event(9, "workflow_task_started_event_attributes", scheduled_event_id=99), {})
+        self.assertEqual((unknown.association, unknown.task_queue), ("unknown", ""))
+        explicit = history.project_event(event(10, "workflow_task_scheduled_event_attributes",
+            task_queue={"name": "sticky", "kind": 2, "normal_name": "agent-kit-python"}), {})
+        self.assertEqual(explicit.task_queue, "agent-kit-python")
+        with self.assertRaisesRegex(ValueError, "observation bound"):
+            history.project_event(event(11, "workflow_task_started_event_attributes", identity="x"*257), {})
 
     async def test_timeout_and_invalid_cursor_do_not_fabricate_success(self):
         client = MagicMock()

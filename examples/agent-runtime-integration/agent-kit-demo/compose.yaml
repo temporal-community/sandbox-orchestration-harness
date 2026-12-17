@@ -15,6 +15,9 @@ x-service: &service
     AGENT_KIT_PAYLOAD_DIR: ${AGENT_KIT_OUTPUT}/payloads
     AGENT_KIT_PROJECT: ${AGENT_KIT_PROJECT}
     AGENT_KIT_NETWORK: agent-kit-${AGENT_KIT_PROJECT}
+    AGENT_KIT_TERMINAL_URL: http://terminal:8002
+    AGENT_KIT_DEPLOYMENT_ID: ${AGENT_KIT_PROJECT}
+    AGENT_KIT_NATIVE_OUTBOX: /outbox/pending.jsonl
     AGENT_KIT_NATIVE_TELEMETRY_POLICY: ${AGENT_KIT_NATIVE_TELEMETRY_POLICY:-durable}
     NATIVE_DEMO_IMAGE: ${NATIVE_DEMO_IMAGE:?missing native image}
     NATIVE_DEMO_PACKAGE: ${NATIVE_DEMO_PACKAGE:?missing native package}
@@ -61,6 +64,7 @@ services:
     <<: *service
     command: [python, run_worker.py]
     volumes:
+      - native-outbox:/outbox
       - type: bind
         source: ${AGENT_KIT_OUTPUT}
         target: ${AGENT_KIT_OUTPUT}
@@ -100,22 +104,24 @@ services:
       dockerfile: terminal/Dockerfile
       additional_contexts:
         terminal_support: ../support/claude_terminal
-    profiles: [observers]
-    command: [--help]
-    user: "${AGENT_KIT_UID:-65534}:${AGENT_KIT_GID:-65534}"
     environment:
       TERM: xterm-256color
-    stdin_open: true
-    tty: true
+      AGENT_KIT_PROJECT: ${AGENT_KIT_PROJECT}
+      AGENT_KIT_DEPLOYMENT_ID: ${AGENT_KIT_PROJECT}
+      AGENT_KIT_CONSOLE_URL: http://console:8000
+      AGENT_KIT_NATIVE_ARCHIVE: /archive/native.jsonl
+    ports: ["127.0.0.1:${AGENT_KIT_TERMINAL_PORT:-18033}:8002"]
     init: true
     read_only: true
     volumes:
-      - type: bind
-        source: ${AGENT_KIT_OUTPUT}/observers
-        target: /observers
-        bind:
-          create_host_path: false
+      - native-archive:/archive
+      - native-receipts:/receipts
     networks: [control]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=3)"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
   architecture:
     image: ${AGENT_KIT_ARCHITECTURE_IMAGE:-agent-kit-architecture:unprepared}
     build:
@@ -152,3 +158,8 @@ networks:
   native:
     name: agent-kit-${AGENT_KIT_PROJECT}
     internal: true
+
+volumes:
+  native-outbox: {}
+  native-archive: {}
+  native-receipts: {}

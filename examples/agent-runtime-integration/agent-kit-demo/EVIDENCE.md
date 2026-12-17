@@ -103,7 +103,9 @@ The concurrent `stack.py demo` launcher waits for native initialization and fres
 
 The opt-in four minute reconciliation suite uses actual native Skill, Glob, Read, Edit, Agent and Bash tools plus the packaged local MCP catalog. Local execution retains the lowercase lookup error, corrected exact SKU lookup, independent inventory calculation, file edit, nested inspection, report generation and a fresh second-turn verification of the existing report. The final native execution takes approximately four minutes and ten seconds; admission and checked owner completion add a few seconds. Its report contains 16,200 cents and input/plan hashes. The final source emits no intermediate assistant narration; its assistant text contains computed JSON results only. A retained same-transport observer disconnect/reconnect on the preceding run remains separate evidence, with its source reuse basis and exact identities in the local suite report. The [suite run command](README.md#four-minute-reconciliation-suite) uses the same owner and safe shutdown.
 
-The packaged curses observer explicitly selects the local `capture-v1` source. The current optional durable policy completes the four minute reconciliation journey with 203 original input/output records, a sealed gap-free checkpoint and `mirror_state=disabled`. The stock console, native terminal and architecture page observe the same job. The checked host terminal process is terminated and its passive container is stopped while the owner remains running. A fresh terminal reconnects to the same admitted child and run without another job. Saved records exactly match canonical replay from offset zero. The owner validates the 431-byte report and its exact job container is absent after completion. Final window captures retain all three completed views. This proves local execution and reconnect; separate shutdown checks cover passive resource removal.
+Local execution of the direct POST path retains 203 original input/output records, a sealed gap-free checkpoint and `mirror_state=disabled` for the four minute suite. The stock browser, terminal and architecture page observe the same admitted job. Closing and reopening the exec viewer changes the active subscriber count from two to one to two while the owner remains running and the API instance remains unchanged. The reopened viewer receives all 203 canonical records with identical content. The owner validates the 431-byte report with a total of 16,200 cents, and the exact job container is absent after completion.
+
+A separate completed run tests archive retention across terminal API container recreation. The replacement container has a different container and process identity, but the named volume retains the same archive UUID and all 203 records. The terminal has separate archive and receipt volumes. These observations establish local disk retention, not replication or replacement-host recovery. Each observation applies only to its tested source and image identities.
 
 Historical additional-mirror evidence reports `mirror_state=undeliverable` separately from its complete local capture because a closed Workflow cannot receive late mirror Signals. That journey also retains an unexpected desktop X connection loss, same-job reconnect and identical duplicate saved records. It does not qualify the current required-only mirroring policy. A separate real order job mounts only telemetry storage read only. Optional capture fails, stock handling continues, the owner completes with checked job deletion, and the native endpoint explicitly reports incomplete capture. No failed observation is represented as a complete transcript.
 
@@ -132,8 +134,15 @@ From `agent-kit-demo/`, run the publication, archive and fixture checks:
 .venv/bin/python -m unittest discover -s tests -p 'test_native_*.py' -v
 .venv/bin/python -m unittest discover -s tests -p test_terminal_model.py -v
 .venv/bin/python -m unittest discover -s tests -p test_terminal_container.py -v
+.venv/bin/python -m unittest discover -s tests -p test_terminal_api.py -v
+.venv/bin/python -m unittest discover -s tests -p test_admission_events.py -v
+.venv/bin/python -m unittest discover -s tests -p test_service_config.py -v
 .venv/bin/python -m unittest discover -s tests -p test_launcher.py -v
 .venv/bin/python -m unittest discover -s tests -p test_browser_readiness.py -v
+.venv/bin/python -m unittest discover -s tests -p test_workflow_stream_observation.py -v
+.venv/bin/python -m unittest discover -s tests -p test_primitive_history.py -v
+.venv/bin/python -m unittest discover -s architecture/tests -v
+node --test architecture/tests/projection.test.js
 .venv/bin/pyright --pythonpath .venv/bin/python
 ```
 

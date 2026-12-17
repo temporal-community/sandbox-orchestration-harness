@@ -14,13 +14,13 @@ from native_observer import observer_hooks
 class NativeObserverTests(unittest.IsolatedAsyncioTestCase):
     async def test_original_records_and_identity_survive_capture(self):
         with tempfile.TemporaryDirectory() as raw:
-            service = CaptureService(Path(raw) / "capture.db", "durable")
+            service = CaptureService(Path(raw) / "pending.jsonl", "durable")
             hook = observer_hooks(service)()
             messages = [{"type": "future", "nested": [None, "原文\n"]}] * 2
             with patch("native_observer.activity.info", return_value=SimpleNamespace(workflow_id="w", workflow_run_id="r")), patch("native_observer.AgentKitConnectionHooks.on_message", new_callable=AsyncMock) as stock:
                 for message in messages:
                     await hook.on_message(message, None)
-            rows = service.store.rows("w", "r", 0)
+            rows = service.store.entries
             self.assertEqual([r["record"]["sequence"] for r in rows], [1, 2])
             self.assertEqual([json.loads(r["record"]["message_json"]) for r in rows], messages)
             self.assertEqual(stock.await_count, 2)
@@ -31,7 +31,7 @@ class NativeObserverTests(unittest.IsolatedAsyncioTestCase):
             with tempfile.TemporaryDirectory() as raw:
                 service = CaptureService(Path(raw) / "c", "durable")
                 message = {"type": "future", "value": object() if malformed else "value"}
-                with patch.object(service.store, "append", side_effect=OSError("disk down")), patch("native_observer.activity.info", return_value=SimpleNamespace(workflow_id="w", workflow_run_id="r")), patch("native_observer.AgentKitConnectionHooks.on_message", new_callable=AsyncMock) as stock:
+                with patch.object(service, "_append", side_effect=OSError("disk down")), patch("native_observer.activity.info", return_value=SimpleNamespace(workflow_id="w", workflow_run_id="r")), patch("native_observer.AgentKitConnectionHooks.on_message", new_callable=AsyncMock) as stock:
                     await observer_hooks(service)().on_message(message, None)
                 stock.assert_awaited_once_with(message, None)
                 self.assertTrue(service.store.status("w", "r")["gap"])

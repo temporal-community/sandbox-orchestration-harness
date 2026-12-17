@@ -168,6 +168,9 @@ jobs:
           .venv/bin/python -m unittest discover -s tests -p 'test_native_*.py' -v
           .venv/bin/python -m unittest discover -s tests -p test_terminal_model.py -v
           .venv/bin/python -m unittest discover -s tests -p test_terminal_container.py -v
+          .venv/bin/python -m unittest discover -s tests -p test_terminal_api.py -v
+          .venv/bin/python -m unittest discover -s tests -p test_service_config.py -v
+          .venv/bin/python -m unittest discover -s tests -p test_admission_events.py -v
           .venv/bin/python -m unittest discover -s tests -p test_launcher.py -v
           .venv/bin/python -m unittest discover -s tests -p test_browser_readiness.py -v
           .venv/bin/python -m unittest discover -s tests -p test_showcase_model.py -v

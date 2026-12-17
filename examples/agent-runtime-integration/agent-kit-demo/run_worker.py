@@ -14,7 +14,7 @@ async def main() -> None:
     capture.start(client)
     worker = asyncio.create_task(Worker(client, task_queue="agent-kit-python", workflows=[PortableSkillAgent]).run())
     try:
-        tasks = [worker, capture.task] if capture.task else [worker]
+        tasks = [worker, capture.task] if capture.task and capture.policy == "required" else [worker]
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             await task

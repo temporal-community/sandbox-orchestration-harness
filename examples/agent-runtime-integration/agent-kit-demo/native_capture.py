@@ -1,70 +1,32 @@
-"""Bounded local native replay and an explicitly required exact-run mirror.
-
-Committed records survive worker restart on this host. Optional storage failures
-continue execution and can lose records; a missing terminal seal is never complete.
-"""
+"""Worker-owned durable pending delivery with optional terminal HTTP observation."""
 
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
-from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import timedelta
 import json
 import logging
 import os
 from pathlib import Path
-import sqlite3
 import time
-from typing import Literal, TypedDict, cast
+from typing import Literal, cast
+from urllib.request import Request, urlopen
 
 from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.contrib.workflow_streams import WorkflowStreamClient
 
-from native_observer import NATIVE_TOPIC, NativeRecord
+from native_archive import CaptureStore, SOURCE, RECORD_BYTES, RUN_BYTES, STORE_BYTES, encoded, replace_jsonl
+from native_records import NativeRecord
 
-SOURCE = "capture-v1"
+NATIVE_TOPIC = "native_claude_records_v1"
 Policy = Literal["disabled", "best-effort", "durable", "required"]
-MirrorState = Literal["disabled", "pending", "caught-up", "undeliverable"]
 POLICIES = ("disabled", "best-effort", "durable", "required")
-RECORD_BYTES = 1024 * 1024
-STORE_BYTES = 64 * 1024 * 1024
-RUN_BYTES = 16 * 1024 * 1024
-RETENTION = 24 * 3600
 logger = logging.getLogger(__name__)
 
 
-class RecordFields(TypedDict):
-    kind: Literal["input", "output"]
-    workflow_id: str
-    run_id: str
-    connection_id: str
-    sequence: int
-    query_context_json: str
-    message_json: str
-
-
-class CaptureRow(TypedDict):
-    source: str
-    workflow_id: str
-    run_id: str
-    offset: int
-    record: RecordFields
-
-
-class CaptureStatus(TypedDict):
-    source: str
-    workflow_id: str
-    run_id: str
-    state: str
-    capture_state: str
-    gap: bool
-    next_offset: int
-    mirror_state: MirrorState
-
-
 def policy() -> Policy:
+    """Read the configured observation policy; reject unsupported values."""
     value = os.environ.get("AGENT_KIT_NATIVE_TELEMETRY_POLICY", "durable")
     if value not in POLICIES:
         raise ValueError("unsupported native observation policy")
@@ -72,196 +34,283 @@ def policy() -> Policy:
 
 
 def capture_path() -> Path:
-    """Locate shared single-host replay storage independently of client connections."""
-    return Path(os.environ.get("AGENT_KIT_OUTPUT", "/tmp/agent-kit-native-output")) / "telemetry" / "capture.sqlite3"
+    """Locate the worker's pending-only log on its separate named volume."""
+    return Path(os.environ.get("AGENT_KIT_NATIVE_OUTBOX", "/outbox/pending.jsonl"))
 
 
-class CaptureStore:
-    """Keep immutable records, per-run cursors and terminal checkpoints together."""
+class PendingOutbox:
+    """One bounded FIFO and bounded control metadata, never a replay archive."""
 
-    def __init__(self, path: Path, *, initialize: bool = True) -> None:
+    def __init__(self, path: Path, deployment: str) -> None:
+        """Recover one deployment's pending FIFO and control state, or initialize it durably."""
         self.path = path
-        if initialize:
-            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with self.open() as db:
-                db.executescript("""
-                    CREATE TABLE IF NOT EXISTS runs (
-                        workflow TEXT, run TEXT, state TEXT NOT NULL DEFAULT 'open',
-                        gap INTEGER NOT NULL DEFAULT 0, updated REAL NOT NULL,
-                        PRIMARY KEY(workflow,run));
-                    CREATE TABLE IF NOT EXISTS records (
-                        workflow TEXT, run TEXT, offset INTEGER, identity TEXT,
-                        payload TEXT NOT NULL, size INTEGER NOT NULL, created REAL,
-                        mirror TEXT NOT NULL DEFAULT 'pending',
-                        PRIMARY KEY(workflow,run,offset), UNIQUE(workflow,run,identity));
-                """)
-            path.chmod(0o600)
+        self.deployment = deployment
+        self.runs: dict[str, dict] = {}
+        self.entries: list[dict] = []
+        self.next_id = 0
+        self.uncertain = False
+        self.source_id: str | None = None
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if path.exists():
+            if path.stat().st_size > STORE_BYTES:
+                raise OSError("native outbox exceeds storage bound")
+            try:
+                with path.open("rb") as stream:
+                    header = json.loads(next(stream))
+                    if not isinstance(header, dict) or header.get("type") != "outbox":
+                        raise ValueError("invalid native outbox header")
+                    if header["deployment_id"] != deployment:
+                        raise OSError("native outbox deployment identity mismatch")
+                    self.runs = header["runs"]
+                    self.next_id = header["next_id"]
+                    if not isinstance(self.runs, dict) or type(self.next_id) is not int:
+                        self.runs = {}
+                        raise ValueError("invalid native outbox metadata")
+                    if any(not isinstance(value, dict) or not {"count", "bytes", "gap", "finished", "updated"} <= value.keys() for value in self.runs.values()):
+                        self.runs = {}
+                        raise ValueError("invalid native outbox run metadata")
+                    self.source_id = header.get("source_id")
+                    self.uncertain = header.get("uncertain", False)
+                    for line in stream:
+                        if len(line) > RECORD_BYTES + 8192 or not line.endswith(b"\n"):
+                            raise ValueError("partial native outbox entry")
+                        entry = json.loads(line)
+                        if not isinstance(entry, dict) or entry.get("type") not in ("record", "checkpoint") or type(entry.get("envelope_id")) is not int:
+                            raise ValueError("invalid native outbox envelope")
+                        if entry["type"] == "record":
+                            NativeRecord(**entry["record"])
+                        self.entries.append(entry)
+                if len(self.entries) > 128 or len(self.runs) > 1024:
+                    raise ValueError("native outbox capacity exceeded")
+            except (ValueError, KeyError, TypeError, StopIteration):
+                self.uncertain = True
+                for value in self.runs.values():
+                    value["gap"] = True
+                for entry in self.entries:
+                    if entry.get("type") == "checkpoint":
+                        entry["complete"] = False
+            for value in self.runs.values():
+                if not value.get("finished", False):
+                    value["gap"] = True
+            for entry in self.entries:
+                if entry["type"] == "checkpoint":
+                    # A queued transport-close candidate is not a receiver ACK.
+                    self.state(entry["workflow_id"], entry["run_id"])["gap"] = True
+                    entry["complete"] = False
+        pending_runs = {(entry.get("record", entry).get("workflow_id"), entry.get("record", entry).get("run_id")) for entry in self.entries}
+        for key, value in list(self.runs.items()):
+            if tuple(json.loads(key)) not in pending_runs and value["updated"] < time.time() - 24 * 3600:
+                del self.runs[key]
+        self.save()
 
-    @contextmanager
-    def open(self) -> Iterator[sqlite3.Connection]:
-        db = sqlite3.connect(self.path, timeout=0.1)
+    @staticmethod
+    def key(workflow: str, run: str) -> str:
+        """Encode an unambiguous exact-run key for durable control metadata."""
+        return json.dumps([workflow, run])
+
+    def state(self, workflow: str, run: str) -> dict:
+        """Return mutable exact-run control state, rejecting creation beyond the run bound."""
+        key = self.key(workflow, run)
+        if key not in self.runs:
+            if len(self.runs) >= 1024:
+                raise ValueError("native outbox run limit reached")
+            self.runs[key] = {"count": 0, "bytes": 0, "gap": self.uncertain,
+                              "finished": False, "mirror_state": "disabled", "mirror_pending": 0,
+                              "mirror_gap": False, "updated": time.time()}
+        return self.runs[key]
+
+    def save(self) -> None:
+        """Atomically persist bounded control state and pending payloads with directory fsync."""
+        rows = [{"type": "outbox", "deployment_id": self.deployment,
+                 "next_id": self.next_id, "runs": self.runs, "source_id": self.source_id,
+                 "uncertain": self.uncertain}, *self.entries]
+        if sum(len(encoded(row)) for row in rows) > STORE_BYTES:
+            raise ValueError("native outbox storage limit reached")
+        replace_jsonl(self.path, rows)
+
+    def add(self, body: dict) -> int:
+        """Commit a stable FIFO envelope identifier; reject a full or unavailable outbox."""
+        if len(self.entries) >= 128:
+            raise ValueError("native outbox queue limit reached")
+        identity = self.next_id
+        self.entries.append({**body, "deployment_id": self.deployment, "envelope_id": identity})
+        self.next_id += 1
         try:
-            db.execute("PRAGMA synchronous=FULL")
-            pagesize = db.execute("PRAGMA page_size").fetchone()[0]
-            db.execute(f"PRAGMA max_page_count={STORE_BYTES // pagesize}")
-            with db:
-                yield db
-        finally:
-            db.close()
+            self.save()
+        except Exception:
+            self.entries.pop()
+            self.next_id -= 1
+            raise
+        return identity
 
-    def append(self, record: NativeRecord, *, mirror: Literal["disabled", "pending"] = "pending") -> int:
-        """Commit one immutable observation and mirror policy; return its run cursor."""
-        payload = json.dumps(asdict(record), ensure_ascii=False, sort_keys=True)
-        size = len(payload.encode())
-        if size > RECORD_BYTES:
-            raise ValueError("native capture record exceeds byte limit")
-        identity = json.dumps([record.connection_id, record.kind, record.sequence])
-        with self.open() as db:
-            db.execute("BEGIN IMMEDIATE")
-            old = db.execute("SELECT offset,payload FROM records WHERE workflow=? AND run=? AND identity=?",
-                             (record.workflow_id, record.run_id, identity)).fetchone()
-            if old:
-                if old[1] != payload:
-                    raise ValueError("conflicting native observation identity")
-                return old[0]
-            total = db.execute("SELECT COALESCE(SUM(size),0) FROM records").fetchone()[0]
-            used = db.execute("SELECT COALESCE(SUM(size),0),COALESCE(MAX(offset)+1,0) FROM records WHERE workflow=? AND run=?",
-                              (record.workflow_id, record.run_id)).fetchone()
-            if total + size > STORE_BYTES or used[0] + size > RUN_BYTES:
-                raise ValueError("native capture storage limit reached")
-            existing = db.execute("SELECT state FROM runs WHERE workflow=? AND run=?", (record.workflow_id, record.run_id)).fetchone()
-            if existing is None and db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] >= 1024:
-                raise ValueError("native capture run limit reached")
-            if existing and existing[0] == "sealed":
-                raise ValueError("native capture is already sealed")
-            db.execute("INSERT INTO runs(workflow,run,updated) VALUES(?,?,?) ON CONFLICT(workflow,run) DO UPDATE SET updated=excluded.updated",
-                       (record.workflow_id, record.run_id, time.time()))
-            db.execute("INSERT INTO records(workflow,run,offset,identity,payload,size,created,mirror) VALUES(?,?,?,?,?,?,?,?)",
-                       (record.workflow_id, record.run_id, used[1], identity, payload, size, time.time(), mirror))
-            return used[1]
+    def ack(self, identity: int) -> None:
+        """Remove only the acknowledged head atomically and retain it if persistence fails."""
+        if not self.entries or self.entries[0]["envelope_id"] != identity:
+            raise ValueError("native outbox acknowledgement is out of order")
+        entry = self.entries.pop(0)
+        state = self.state(entry["workflow_id"], entry["run_id"]) if entry["type"] == "checkpoint" else None
+        finished = state["finished"] if state is not None else None
+        if state is not None:
+            state["finished"] = True
+        try:
+            self.save()
+        except Exception:
+            self.entries.insert(0, entry)
+            if state is not None:
+                state["finished"] = finished
+            raise
 
-    def finish(self, workflow: str, run: str, complete: bool) -> None:
-        """Commit terminal proof; an earlier known gap is irreversible."""
-        with self.open() as db:
-            if db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] >= 1024 and not db.execute("SELECT 1 FROM runs WHERE workflow=? AND run=?", (workflow, run)).fetchone():
-                raise sqlite3.OperationalError("native capture run limit reached")
-            db.execute("INSERT INTO runs(workflow,run,state,gap,updated) VALUES(?,?,?,?,?) ON CONFLICT(workflow,run) DO UPDATE SET state=CASE WHEN runs.gap=1 THEN 'incomplete' ELSE excluded.state END,gap=MAX(runs.gap,excluded.gap),updated=excluded.updated",
-                       (workflow, run, "sealed" if complete else "incomplete", int(not complete), time.time()))
-
-    def recover(self) -> None:
-        """Mark interrupted capture incomplete and expire old record payloads."""
-        with self.open() as db:
-            db.execute("UPDATE runs SET state='incomplete',gap=1 WHERE state='open'")
-            # Keep expired run tombstones so missing replay cannot look complete.
-            db.execute("UPDATE runs SET state='incomplete',gap=1 WHERE updated<?", (time.time() - RETENTION,))
-            db.execute("DELETE FROM records WHERE created<?", (time.time() - RETENTION,))
-
-    def rows(self, workflow: str, run: str, offset: int) -> list[CaptureRow]:
-        """Read at most 128 records under this exact run's cursor namespace."""
-        with self.open() as db:
-            rows = db.execute("SELECT offset,payload FROM records WHERE workflow=? AND run=? AND offset>=? ORDER BY offset LIMIT 128", (workflow, run, offset)).fetchall()
-        return [{"source": SOURCE, "workflow_id": workflow, "run_id": run,
-                 "offset": cursor, "record": json.loads(payload)} for cursor, payload in rows]
-
-    def status(self, workflow: str, run: str) -> CaptureStatus:
-        """Separate terminal capture proof from live mirror acknowledgement."""
-        with self.open() as db:
-            row = db.execute("SELECT state,gap FROM runs WHERE workflow=? AND run=?", (workflow, run)).fetchone()
-            mirrors = dict(db.execute("SELECT mirror,COUNT(*) FROM records WHERE workflow=? AND run=? GROUP BY mirror", (workflow, run)))
-            tail = db.execute("SELECT COALESCE(MAX(offset)+1,0) FROM records WHERE workflow=? AND run=?", (workflow, run)).fetchone()[0]
-        return {"source": SOURCE, "workflow_id": workflow, "run_id": run,
-                "state": "capture-status", "capture_state": row[0] if row else "unknown",
-                "gap": bool(row[1]) if row else True,
-                "next_offset": tail,
-                "mirror_state": "disabled" if mirrors.get("disabled") else "undeliverable" if mirrors.get("undeliverable") else "pending" if mirrors.get("pending") else "caught-up"}
-
-    def pending(self) -> tuple[str, str, int, str] | None:
-        """Return one persisted pending mirror record, never an unbounded batch."""
-        with self.open() as db:
-            return db.execute("SELECT workflow,run,offset,payload FROM records WHERE mirror='pending' ORDER BY created,offset LIMIT 1").fetchone()
-
-    def mirrored(self, workflow: str, run: str, offset: int, state: str) -> None:
-        """Retain replay payload while recording mirror delivery separately."""
-        with self.open() as db:
-            db.execute("UPDATE records SET mirror=? WHERE workflow=? AND run=? AND offset=?", (state, workflow, run, offset))
+    def status(self, workflow: str, run: str) -> dict:
+        """Report producer control state without exposing acknowledged payloads as replay."""
+        value = self.runs.get(self.key(workflow, run))
+        return {"capture_state": "unknown" if value is None else "incomplete" if value["gap"] else "sealed" if value["finished"] else "open",
+                "gap": value["gap"] if value else True,
+                "mirror_state": value["mirror_state"] if value else "disabled",
+                "next_offset": value["count"] if value else 0}
 
 
 class CaptureService:
-    """Worker-owned capture intake and supervised finite remote attempts."""
+    """Persist locally before durable callbacks, then POST in FIFO order."""
 
     def __init__(self, path: Path, selected: Policy) -> None:
+        """Initialize worker publication; only required policy propagates unavailable storage."""
         self.policy = selected
         self.path = path
-        self.store: CaptureStore | None = None
+        self.store: PendingOutbox | None = None
         self.client: Client | None = None
         self.queue: asyncio.Queue[NativeRecord] = asyncio.Queue(maxsize=128)
+        self.queue_bytes = 0
         self.failed: set[tuple[str, str]] = set()
         self.completeness_unknown = False
         self.task: asyncio.Task[None] | None = None
         self.accepting = True
+        self.url = os.environ.get("AGENT_KIT_TERMINAL_URL", "http://terminal:8002").rstrip("/") + "/ingest"
+        self.deployment = os.environ.get("AGENT_KIT_DEPLOYMENT_ID", "local")
+        self.source_id: str | None = None
+        self.busy: set[int] = set()
         if selected != "disabled":
             try:
-                self.store = CaptureStore(path)
-                self.store.recover()
-            except (OSError, sqlite3.Error):
+                self.store = PendingOutbox(path, self.deployment)
+                self.source_id = self.store.source_id
+            except (OSError, ValueError):
                 self.completeness_unknown = True
                 if selected == "required":
                     raise
-                logger.exception("native capture unavailable; replay completeness is unknown")
+                logger.exception("native outbox unavailable; stock handling continues")
 
     def degraded(self, workflow: str, run: str) -> None:
-        # Bound volatile health too; unrecordable failures leave a missing seal.
+        """Record bounded sticky gap state and prevent queued candidates from claiming completion."""
         if len(self.failed) < 128:
             self.failed.add((workflow, run))
         elif (workflow, run) not in self.failed:
             self.completeness_unknown = True
         if self.store:
             try:
-                self.store.finish(workflow, run, False)
-            except (OSError, sqlite3.Error):
+                self.store.state(workflow, run)["gap"] = True
+                for entry in self.store.entries:
+                    if entry.get("type") == "checkpoint" and (entry["workflow_id"], entry["run_id"]) == (workflow, run):
+                        entry["complete"] = False
+                self.store.save()
+            except (OSError, ValueError):
+                self.completeness_unknown = True
                 logger.exception("could not persist native capture gap")
 
+    def _append(self, record: NativeRecord) -> int:
+        if self.store is None:
+            raise OSError("native outbox unavailable")
+        size = len(encoded(asdict(record)))
+        if size > RECORD_BYTES:
+            raise ValueError("native capture record exceeds byte limit")
+        state = self.store.state(record.workflow_id, record.run_id)
+        if state["bytes"] + size > RUN_BYTES:
+            raise ValueError("native capture run byte limit reached")
+        # A later native connection extends the same run before its terminal seal.
+        self.store.entries[:] = [entry for entry in self.store.entries
+                                 if not (entry["type"] == "checkpoint" and
+                                         (entry["workflow_id"], entry["run_id"]) == (record.workflow_id, record.run_id))]
+        state["finished"] = False
+        state["count"] += 1
+        state["bytes"] += size
+        state["updated"] = time.time()
+        state["mirror_state"] = "pending" if self.policy == "required" else "disabled"
+        if self.policy == "required":
+            state["mirror_pending"] = state.get("mirror_pending", 0) + 1
+        try:
+            return self.store.add({"type": "record", "record": asdict(record),
+                                   "mirror_state": "pending" if self.policy == "required" else "disabled"})
+        except Exception:
+            state["count"] -= 1
+            state["bytes"] -= size
+            if self.policy == "required":
+                state["mirror_pending"] -= 1
+            raise
+
     async def capture(self, record: NativeRecord) -> None:
-        """Apply the selected acknowledgement policy without optional remote waits."""
+        """Optional observation never waits for HTTP or prevents stock mapping."""
         if self.policy == "disabled":
             return
         try:
             if not self.accepting or self.store is None:
                 raise OSError("native capture intake unavailable")
             if self.policy == "best-effort":
-                # Check serialization before retaining a potentially huge object.
-                if len(json.dumps(asdict(record), ensure_ascii=False).encode()) > RECORD_BYTES:
-                    raise ValueError("native capture record exceeds byte limit")
+                size = len(encoded(asdict(record)))
+                if size > RECORD_BYTES or self.queue_bytes + size > RUN_BYTES:
+                    raise ValueError("native capture queue byte limit reached")
                 self.queue.put_nowait(record)
+                self.queue_bytes += size
             else:
-                cursor = self.store.append(record, mirror="pending" if self.policy == "required" else "disabled")
+                identity = self._append(record)
                 if self.policy == "required":
-                    await self.publish(record)
-                    self.store.mirrored(record.workflow_id, record.run_id, cursor, "accepted")
+                    self.busy.add(identity)
+                    try:
+                        await self.publish(record)
+                        self._mirror_ack(identity, record, "accepted")
+                    finally:
+                        self.busy.discard(identity)
         except Exception:
             self.degraded(record.workflow_id, record.run_id)
             if self.policy == "required":
                 raise
             logger.exception("optional native capture failed; stock handling continues")
 
+    def _mirror_ack(self, identity: int, record: NativeRecord, result: str) -> None:
+        if self.store is None:
+            raise OSError("native outbox unavailable")
+        for entry in self.store.entries:
+            if entry["envelope_id"] == identity:
+                previous = entry["mirror_state"]
+                entry["mirror_state"] = result
+                break
+        else:
+            raise ValueError("native mirror acknowledgement has no pending record")
+        state = self.store.state(record.workflow_id, record.run_id)
+        if previous == "pending":
+            state["mirror_pending"] = max(0, state.get("mirror_pending", 1) - 1)
+        state["mirror_gap"] = state.get("mirror_gap", False) or result == "undeliverable"
+        state["mirror_state"] = "undeliverable" if state["mirror_gap"] else "pending" if state["mirror_pending"] else "caught-up"
+        self.store.save()
+
     async def finish(self, workflow: str, run: str, complete: bool) -> None:
-        """Drain best-effort intake before committing a terminal checkpoint."""
+        """Queue a terminal checkpoint after the producer's committed records."""
         if self.policy == "disabled":
             return
         try:
             if self.policy == "best-effort":
                 await asyncio.wait_for(self.queue.join(), timeout=1)
             if self.store is None:
-                raise OSError("native capture storage unavailable")
-            self.store.finish(workflow, run,
-                              complete and not self.completeness_unknown and (workflow, run) not in self.failed)
+                raise OSError("native outbox unavailable")
+            state = self.store.state(workflow, run)
+            state["gap"] |= not complete or self.completeness_unknown or (workflow, run) in self.failed
+            self.store.add({"type": "checkpoint", "workflow_id": workflow, "run_id": run,
+                            "complete": not state["gap"], "expected_records": state["count"],
+                            "mirror_state": state["mirror_state"]})
         except Exception:
             self.degraded(workflow, run)
             if self.policy == "required":
                 raise
 
     async def publish(self, record: NativeRecord) -> None:
-        """Mirror only explicitly required observation; optional policies never Signal."""
+        """Preserve the explicit required Workflow Signal policy independently."""
         if self.policy != "required":
             return
         if self.client is None:
@@ -270,78 +319,115 @@ class CaptureService:
         async with asyncio.timeout(2):
             if (await handle.describe()).status != WorkflowExecutionStatus.RUNNING:
                 raise ValueError("native mirror run is closed")
-            # Explicit flush needs no background flusher or exit-time network I/O.
-            stream = WorkflowStreamClient(handle, client=self.client,
-                                          max_retry_duration=timedelta(seconds=1))
+            stream = WorkflowStreamClient(handle, client=self.client, max_retry_duration=timedelta(seconds=1))
             stream.topic(NATIVE_TOPIC, type=NativeRecord).publish(record)
             await stream.flush()
 
+    def _post(self, body: dict) -> dict:
+        request = Request(self.url, data=encoded(body), headers={"Content-Type": "application/json"}, method="POST")
+        with urlopen(request, timeout=2) as response:
+            data = response.read(8193)
+            if len(data) > 8192:
+                raise ValueError("native acknowledgement exceeds byte limit")
+            result = json.loads(data)
+        record = body.get("record", body)
+        if (result.get("accepted") is not True
+                or any(result.get(key) != record[key] for key in ("workflow_id", "run_id"))
+                or any(result.get(key) != body[key] for key in ("envelope_id", "deployment_id"))):
+            raise ValueError("native acknowledgement identity mismatch")
+        source = result.get("source_id")
+        if not isinstance(source, str) or not source:
+            raise ValueError("native acknowledgement lacks archive identity")
+        if self.source_id is not None and source != self.source_id:
+            raise ValueError("native archive identity changed; pending delivery retained")
+        if body["type"] == "record":
+            if type(result.get("offset")) is not int or result["offset"] < 0:
+                raise ValueError("invalid native record acknowledgement")
+        elif result.get("expected_records") != body["expected_records"]:
+            raise ValueError("native checkpoint acknowledgement mismatch")
+        return result
+
     async def run(self) -> None:
-        """Drain best-effort capture or retry explicitly required mirror records."""
-        backoff = 0.1
-        retry_key = None
-        retry_since = time.monotonic()
+        """Retry finite HTTP calls with bounded pacing and ordered ACK removal."""
+        backoff = .1
         while True:
             try:
                 while not self.queue.empty():
                     record = self.queue.get_nowait()
+                    self.queue_bytes -= len(encoded(asdict(record)))
                     try:
-                        if self.store:
-                            self.store.append(record, mirror="disabled")
+                        self._append(record)
                     except Exception:
                         self.degraded(record.workflow_id, record.run_id)
-                        logger.exception("best-effort native capture failed")
+                        logger.exception("optional queued native capture failed")
                     finally:
                         self.queue.task_done()
                 store = self.store
-                row = store.pending() if store and self.policy == "required" else None
-                if row and store is not None:
-                    workflow, run, cursor, payload = row
-                    if retry_key != (workflow, run, cursor):
-                        retry_key, retry_since = (workflow, run, cursor), time.monotonic()
-                    try:
-                        await self.publish(NativeRecord(**json.loads(payload)))
-                        store.mirrored(workflow, run, cursor, "accepted")
-                        backoff, retry_since = 0.1, time.monotonic()
+                if store and store.entries:
+                    body = store.entries[0]
+                    identity = body["envelope_id"]
+                    if identity in self.busy:
+                        await asyncio.sleep(.01)
                         continue
-                    except ValueError:
-                        store.mirrored(workflow, run, cursor, "undeliverable")
-                        continue
-                    except Exception:
-                        # Retain pending durable records through transient outages.
-                        # A cycle pauses at sixty seconds, then retries independently.
-                        if time.monotonic() - retry_since >= 60:
-                            await asyncio.sleep(5)
-                            retry_since = time.monotonic()
-                        logger.warning("native live mirror unavailable; committed replay retained")
+                    if body["type"] == "checkpoint":
+                        # A transport close is not the lifetime of the whole run.
+                        # Hold its seal until every native connection has stopped.
+                        if self.client is None:
+                            raise OSError("native checkpoint run authority unavailable")
+                        handle = self.client.get_workflow_handle(body["workflow_id"], run_id=body["run_id"])
+                        async with asyncio.timeout(2):
+                            if (await handle.describe()).status == WorkflowExecutionStatus.RUNNING:
+                                await asyncio.sleep(.1)
+                                continue
+                        if not store.entries or store.entries[0]["envelope_id"] != identity:
+                            continue
+                        state = store.state(body["workflow_id"], body["run_id"])
+                        body.update(expected_records=state["count"], complete=not state["gap"], mirror_state=state["mirror_state"])
+                    if body["type"] == "record" and body.get("mirror_state") == "pending":
+                        record = NativeRecord(**body["record"])
+                        if self.policy == "required":
+                            self.busy.add(identity)
+                            try:
+                                await self.publish(record)
+                                self._mirror_ack(identity, record, "accepted")
+                            except ValueError:
+                                self._mirror_ack(identity, record, "undeliverable")
+                            finally:
+                                self.busy.discard(identity)
+                        else:
+                            body["mirror_state"] = "undeliverable"
+                    result = await asyncio.to_thread(self._post, dict(body))
+                    self.source_id = result["source_id"]
+                    store.source_id = self.source_id
+                    store.ack(identity)
+                    backoff = .1
+                    continue
+                await asyncio.sleep(.05)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("native terminal delivery unavailable; pending outbox retained", exc_info=True)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 5)
-            except (OSError, sqlite3.Error):
-                logger.exception("native publisher storage unavailable")
-                await asyncio.sleep(1)
-            except Exception:
-                logger.exception("native publisher failed; committed replay retained, retrying")
-                if self.policy == "required":
-                    raise
-                await asyncio.sleep(1)
 
     def start(self, client: Client) -> None:
-        """Start only the best-effort drain or explicitly required mirror retry."""
+        """Bind exact-run authority and start one publisher unless observation is disabled."""
         self.client = client
-        if self.policy in ("best-effort", "required"):
+        if self.policy != "disabled":
             self.task = asyncio.create_task(self.run(), name="native-capture-publisher")
 
     async def close(self) -> None:
-        """Stop intake, drain within three seconds and cancel/join the publisher."""
+        """Drain briefly, retaining pending payloads when the receiver is unavailable."""
         self.accepting = False
         if self.task:
-            try:
-                await asyncio.wait_for(self.queue.join(), timeout=3)
-            except TimeoutError:
-                while not self.queue.empty():
-                    record = self.queue.get_nowait()
-                    self.degraded(record.workflow_id, record.run_id)
-                    self.queue.task_done()
-            finally:
-                self.task.cancel()
-                await asyncio.gather(self.task, return_exceptions=True)
+            deadline = asyncio.get_running_loop().time() + 3
+            while asyncio.get_running_loop().time() < deadline:
+                if self.queue.empty() and (self.store is None or not self.store.entries):
+                    break
+                await asyncio.sleep(.05)
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+        while not self.queue.empty():
+            record = self.queue.get_nowait()
+            self.queue.task_done()
+            self.degraded(record.workflow_id, record.run_id)

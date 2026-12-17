@@ -2,37 +2,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
-from typing import Any, Literal, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 import uuid
 import logging
 
 from temporalio import activity
 from temporalio.claude_agent_sdk import Output
 from temporal_agent_kit.ai_sdks.claude_agent_sdk import AgentKitConnectionHooks
+from native_records import NativeRecord
 
 if TYPE_CHECKING:
     from native_capture import CaptureService
 
 NATIVE_TOPIC = "native_claude_records_v1"
-
-
-@dataclass(frozen=True)
-class NativeRecord:
-    """Retain source identity and original JSON independently of console event mapping.
-
-    Sequence numbers count observations on one connection, including repeated values.
-    Input records contain original user JSON from SDK transport writes.
-    """
-
-    kind: Literal["input", "output"]
-    workflow_id: str
-    run_id: str
-    connection_id: str
-    sequence: int
-    query_context_json: str
-    message_json: str
 
 
 class NativeObserverHooks(AgentKitConnectionHooks):

@@ -6,6 +6,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import socket
+import threading
+from collections import deque
 import uuid
 import time
 
@@ -181,10 +184,10 @@ def answer(body: dict) -> str | dict | list[dict]:
             "input": {"skill": scenario['skill']}}
 
 
-def stream(value: str | dict | list[dict], model: str, tool_only: bool = False) -> bytes:
+def stream(value: str | dict | list[dict], model: str, tool_only: bool = False, response_id: str | None = None) -> bytes:
     """Encode the scripted answer with the ordinary Anthropic event format."""
     events = [{"type": "message_start", "message": {
-        "id": "msg_" + uuid.uuid4().hex, "type": "message", "model": model,
+        "id": response_id if response_id is not None else "msg_" + uuid.uuid4().hex, "type": "message", "model": model,
         "role": "assistant", "content": [], "usage": {"input_tokens": 1, "output_tokens": 0}}}]
     if not tool_only:
         events.extend([
@@ -212,23 +215,135 @@ def stream(value: str | dict | list[dict], model: str, tool_only: bool = False) 
     return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
 
 
+class ModelObservations:
+    """Retain bounded HTTP lifecycle facts without request or response content."""
+
+    def __init__(self, max_active: int = 64, max_completed: int = 128):
+        """Set retention limits within the fixed wire bounds."""
+        if type(max_active) is not int or not 1 <= max_active <= 64:
+            raise ValueError("max_active must be between 1 and 64")
+        if type(max_completed) is not int or not 0 <= max_completed <= 128:
+            raise ValueError("max_completed must be between 0 and 128")
+        self.instance_id = str(uuid.uuid4())
+        self.hostname = socket.gethostname()[:253]
+        self.lock = threading.Lock()
+        self.active: dict[str, dict] = {}
+        self.completed: deque[dict] = deque(maxlen=max_completed)
+        self.max_active = max_active
+        self.overflow = 0
+
+    def begin(self, endpoint: str, peer: tuple, response_id: str | None) -> tuple[str, bool]:
+        """Register acceptance or count an unrecorded request during overflow."""
+        identity, now = str(uuid.uuid4()), time.time()
+        record = dict(request_id=identity, endpoint=endpoint, peer_host=str(peer[0])[:45],
+                      peer_port=int(peer[1]), response_id=response_id, started_at=now,
+                      response_started_at=0.0, last_send_at=0.0, send_generation=0,
+                      ended_at=0.0, outcome="open")
+        with self.lock:
+            tracked = len(self.active) < self.max_active
+            if tracked:
+                self.active[identity] = record
+            else:
+                self.overflow += 1
+        return identity, tracked
+
+    def update(self, token: tuple[str, bool], event: str) -> None:
+        """Record headers or a body write followed by a successful flush."""
+        with self.lock:
+            now = time.time()
+            record = self.active.get(token[0])
+            if record is not None:
+                if event == "headers":
+                    record["response_started_at"] = now
+                elif event == "send":
+                    record["last_send_at"] = now
+                    record["send_generation"] += 1
+
+    def end(self, token: tuple[str, bool], outcome: str) -> None:
+        """Close a tracked lifecycle or release its overflow count."""
+        with self.lock:
+            now = time.time()
+            record = self.active.pop(token[0], None)
+            if record is not None:
+                record.update(ended_at=now, outcome=outcome)
+                self.completed.append(record)
+            elif not token[1]:
+                self.overflow -= 1
+
+    def snapshot(self) -> bytes:
+        """Copy facts under the lock and encode less than 64 KiB outside it."""
+        with self.lock:
+            now = time.time()
+            active = [dict(row) for row in self.active.values()]
+            completed = [dict(row) for row in self.completed]
+            complete = self.overflow == 0
+        envelope = dict(source="synthetic-model-http-v1", instance_id=self.instance_id,
+                        hostname=self.hostname, observed_at=now, complete=complete)
+        while True:
+            data = json.dumps({**envelope, "requests": active + completed}, separators=(",", ":")).encode()
+            if len(data) < 64 * 1024:
+                return data
+            if not completed:
+                raise ValueError("active observation snapshot exceeds wire bound")
+            completed.pop(0)
+
+
 class Handler(BaseHTTPRequestHandler):
     """Serve only local synthetic messages and token-count probes."""
 
+    def _observe(self, method: str, *args):
+        server = self.server
+        if not isinstance(server, ModelHTTPServer):
+            return None
+        registry = server.observation_registry
+        if registry is not None and (method == "end" or not server.observation_failed):
+            try:
+                return getattr(registry, method)(*args)
+            except Exception:
+                server.observation_failed = True
+        return None
+
+    def do_GET(self) -> None:
+        """Expose bounded facts; polling never creates request observations."""
+        if self.path != "/demo/model-observations":
+            self.send_error(404)
+            return
+        data = self._observe("snapshot")
+        if data is None:
+            self.send_error(503, "model observations unavailable")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _send_body(self, data: bytes, token) -> None:
+        self.wfile.write(data)
+        self.wfile.flush()
+        if token is not None and data:
+            self._observe("update", token, "send")
+
     def do_POST(self) -> None:
         """Refuse unknown requests and send actual tool-dependent scripted output."""
+        token, outcome = None, "failed"
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if length <= 0 or length > 2 * 1024 * 1024:
                 raise ValueError("request size exceeds the fixture bound")
             body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError("expected a fixture request object")
             if self.path.split("?")[0] == "/v1/messages/count_tokens":
+                token = self._observe("begin", "count_tokens", self.client_address, None)
                 data, content_type = b'{"input_tokens":1}', "application/json"
             elif self.path.split("?")[0] == "/v1/messages":
                 showcase = any(marker in text_of(body.get("messages", [])) for marker in ("SHOWCASE_RECONCILE", "SHOWCASE_CHILD", "SHOWCASE_READ_REPORT"))
                 value = showcase_answer(body["messages"], body.get("tools", []))[1] if showcase else answer(body)
+                response_id = "msg_" + uuid.uuid4().hex
+                token = self._observe("begin", "messages", self.client_address, response_id)
                 print(json.dumps({"answer": value}), flush=True)
-                data, content_type = stream(value, body.get("model", "claude"), tool_only=showcase), "text/event-stream"
+                data, content_type = stream(value, body.get("model", "claude"), tool_only=showcase, response_id=response_id), "text/event-stream"
                 time.sleep(float(os.environ.get("SYNTHETIC_DELAY_SECONDS", "0")))
             else:
                 raise ValueError("unknown fixture endpoint")
@@ -236,6 +351,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
+            if token is not None:
+                self._observe("update", token, "headers")
             showcase = any(marker in text_of(body.get("messages", [])) for marker in ("SHOWCASE_RECONCILE", "SHOWCASE_CHILD", "SHOWCASE_READ_REPORT"))
             if content_type == "text/event-stream" and showcase:
                 delay = float(os.environ.get("SHOWCASE_PHASE_SECONDS", "18"))
@@ -243,8 +360,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("showcase phase delay must be between zero and thirty seconds")
                 for frame in data.split(b"\n\n"):
                     if frame:
-                        self.wfile.write(frame + b"\n\n")
-                        self.wfile.flush()
+                        self._send_body(frame + b"\n\n", token)
                         if b'"type": "content_block_start"' in frame and b'"type": "tool_use"' in frame and b'"index": 0' in frame:
                             time.sleep(delay)
             slow = "COMPLEX_TERMINAL" in text_of(body.get("messages", [])) or "NESTED_TERMINAL_PROBE" in text_of(body.get("messages", []))
@@ -253,17 +369,32 @@ class Handler(BaseHTTPRequestHandler):
             elif content_type == "text/event-stream" and slow:
                 for frame in data.split(b"\n\n"):
                     if frame:
-                        self.wfile.write(frame + b"\n\n")
-                        self.wfile.flush()
+                        self._send_body(frame + b"\n\n", token)
                         if b'"text": "Synthetic "' in frame:
                             time.sleep(5)
                         time.sleep(0.1)
             else:
-                self.wfile.write(data)
+                self._send_body(data, token)
+            outcome = "complete"
         except Exception as error:
+            outcome = "disconnected" if isinstance(error, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)) else "failed"
             print(json.dumps({"error": str(error)}), flush=True)
             self.send_error(422, str(error))
+        finally:
+            if token is not None:
+                self._observe("end", token, outcome)
+
+
+class ModelHTTPServer(ThreadingHTTPServer):
+    """Own an optional metadata registry for this model server instance."""
+
+    def __init__(self, server_address, RequestHandlerClass=Handler, *, observe=True,
+                 max_active=64, max_completed=128):
+        """Bind the fixture server with bounded capture enabled by default."""
+        self.observation_registry = ModelObservations(max_active, max_completed) if observe else None
+        self.observation_failed = False
+        super().__init__(server_address, RequestHandlerClass)
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+    ModelHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()

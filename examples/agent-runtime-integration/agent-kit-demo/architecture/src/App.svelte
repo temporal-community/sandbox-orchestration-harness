@@ -11,13 +11,26 @@
   let replay = $state(null), replayIndex = $state(0), playing = $state(false), now = $state(Date.now()/1000);
   let nodes = $state([]), edges = $state([]), error = $state('');
   const nodeTypes = {resource:ResourceNode};
+  const nodePositions = new Map();
+  let positionRun = '';
   const graph = $derived(project(snapshot,{jobId,now:replay?replay[replayIndex].event.observed_at:now,replay:!!replay,online:connection==='live'||!!replay}));
   const placement = $derived(graph.nodes.find(n=>n.id===selected?.id)?.data.placement);
   const frameSignature = $derived(nodes.length ? `${graph.job?.job_id ?? 'services'}:${drawer}:${!!replay}` : '');
-  $effect(() => {nodes=graph.nodes;edges=graph.edges;});
+  $effect(() => {
+    nodes=graph.nodes.map(node=>{
+      const position=nodePositions.get(node.id);
+      return !node.parentId&&position?{...node,position:{...position}}:node;
+    });
+    edges=graph.edges;
+  });
   onMount(() => {
     const source = new EventSource('/api/events');
-    source.onmessage = e => {if (!replay) {snapshot=JSON.parse(e.data);connection='live';}};
+    source.onmessage = e => {if (!replay) {
+      now=Date.now()/1000;
+      const next=JSON.parse(e.data);
+      resetPositionsForAdmission(next);
+      snapshot=next;connection='live';
+    }};
     source.onerror = () => {if (!replay) connection='disconnected, reconnecting';};
     const clock = setInterval(() => {
       now=Date.now()/1000;
@@ -26,6 +39,20 @@
     return () => {source.close();clearInterval(clock);};
   });
   function inspect({node}) {selected=node.data.raw;drawer=true;}
+  function resetPositionsForAdmission(next) {
+    const admitted=(next.nodes??[]).filter(node=>node.kind==='workflow'&&node.job_id)
+      .sort((a,b)=>(b.created_at??0)-(a.created_at??0))[0]?.job_id;
+    if(admitted&&admitted!==positionRun){nodePositions.clear();positionRun=admitted;}
+  }
+  function rememberPositions({targetNode,nodes:draggedNodes}) {
+    const moved=draggedNodes?.length?draggedNodes:targetNode?[targetNode]:[];
+    for(const node of moved){
+      if(node.parentId||!node.draggable||!Number.isFinite(node.position?.x)||!Number.isFinite(node.position?.y))continue;
+      nodePositions.delete(node.id);
+      nodePositions.set(node.id,{x:node.position.x,y:node.position.y});
+      while(nodePositions.size>256)nodePositions.delete(nodePositions.keys().next().value);
+    }
+  }
   async function loadReplay(event) {
     const file=event.target.files?.[0];if (!file) return;
     try {
@@ -51,8 +78,9 @@
 {#if error}<p role="alert" class="error">{error}</p>{/if}
 <main class:with-drawer={drawer}>
   <section class="graph" aria-label="Runtime information flow, left to right">
-    <SvelteFlow bind:nodes {edges} {nodeTypes} nodesDraggable={false} nodesConnectable={false}
-      onnodeclick={inspect} minZoom={0.2} maxZoom={1.6} colorMode="dark" fitView={false}>
+    <SvelteFlow bind:nodes {edges} {nodeTypes} nodesDraggable={true} nodesConnectable={false}
+      onnodeclick={inspect} onnodedragstart={rememberPositions} onnodedrag={rememberPositions} onnodedragstop={rememberPositions}
+      minZoom={0.2} maxZoom={1.6} colorMode="dark" fitView={false}>
       <Background gap={24} color="#34313d"/><Controls showLock={false}/><FramePath signature={frameSignature}/>
     </SvelteFlow>
     <div class="path-title"><span>OBSERVED STATE</span><span>Resources appear when observed and leave when absent. No blueprint connections.</span></div>

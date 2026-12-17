@@ -60,6 +60,22 @@ class ServiceConfigTests(unittest.TestCase):
         self.assertEqual({key: after[key] for key in before}, before)
         self.assertEqual(set(after) - set(before), {"annotated-doc", "fastapi"})
 
+    def test_terminal_api_uses_only_existing_exact_web_pins(self):
+        lock = (ROOT / "terminal/requirements.txt").read_text()
+        before = (ROOT / "requirements-host.txt").read_text()
+        pins = [line for line in lock.splitlines() if "==" in line]
+        self.assertEqual({line.split("==")[0] for line in pins},
+                         {"anyio", "click", "h11", "idna", "starlette", "typing-extensions", "uvicorn"})
+        for line in pins:
+            self.assertIn(line, before)
+        for line in lock.splitlines():
+            if "--hash=" in line:
+                self.assertIn(line, before)
+        dockerfile = (ROOT / "terminal/Dockerfile").read_text()
+        self.assertIn('--require-hashes', dockerfile)
+        self.assertIn('ENTRYPOINT ["python", "-m", "terminal_api"]', dockerfile)
+        self.assertNotIn('temporal_agent_kit', dockerfile)
+
     def test_compose_socket_and_port_boundaries(self):
         config = yaml.safe_load((ROOT / "compose.yaml").read_text())
         services = config["services"]
@@ -72,15 +88,16 @@ class ServiceConfigTests(unittest.TestCase):
             self.assertFalse(any("KEY" in key or "TOKEN" in key for key in service.get("environment", {})), name)
         self.assertTrue(config["networks"]["native"]["internal"])
         self.assertFalse(services["console"].get("privileged", False))
-        for name in ("terminal", "architecture"):
-            self.assertEqual(services[name]["profiles"], ["observers"])
-            self.assertNotIn("depends_on", services[name])
-        self.assertNotIn("ports", services["terminal"])
-        self.assertTrue(services["terminal"]["stdin_open"])
-        self.assertTrue(services["terminal"]["tty"])
+        self.assertEqual(services["architecture"]["profiles"], ["observers"])
+        self.assertNotIn("profiles", services["terminal"])
+        self.assertNotIn("depends_on", services["terminal"])
         self.assertEqual(services["terminal"]["environment"]["TERM"], "xterm-256color")
-        self.assertEqual(len(services["terminal"]["volumes"]), 1)
-        self.assertEqual(services["terminal"]["volumes"][0]["target"], "/observers")
+        self.assertEqual(services["terminal"]["volumes"], ["native-archive:/archive", "native-receipts:/receipts"])
+        self.assertIn("native-outbox:/outbox", services["python-worker"]["volumes"])
+        self.assertEqual(set(config["volumes"]), {"native-outbox", "native-archive", "native-receipts"})
+        self.assertEqual(services["python-worker"]["environment"]["AGENT_KIT_TERMINAL_URL"], "http://terminal:8002")
+        self.assertFalse(any("/archive" in str(mount) for mount in services["console"]["volumes"]))
+
 
 
 if __name__ == "__main__":

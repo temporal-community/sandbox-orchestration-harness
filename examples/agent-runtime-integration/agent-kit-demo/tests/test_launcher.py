@@ -290,6 +290,7 @@ class LauncherTests(unittest.TestCase):
         admission = {"job_id": self.identity, "workflow_id": self.session, "agent_run_id": "child-run", "agent_workflow_type": "showcase"}
         with ExitStack() as contexts:
             contexts.enter_context(patch.object(stack, "terminal_preflight", return_value=(["/viewer/python", "-m", "claude_terminal"], {"PYTHONPATH": "/support"}, browser)))
+            contexts.enter_context(patch.object(stack, "terminal_ready"))
             contexts.enter_context(patch.object(stack.uuid, "uuid4", side_effect=[uuid.UUID(self.launch_id)] if reconnect else [uuid.UUID(self.identity), uuid.UUID(self.launch_id)]))
             api = contexts.enter_context(patch.object(stack, "request", side_effect=[{"status": "ready"}, admission]))
             running = contexts.enter_context(patch.object(stack, "run", return_value="services ready"))
@@ -323,9 +324,9 @@ class LauncherTests(unittest.TestCase):
         ready.assert_called_once_with("http://127.0.0.1:12345", self.session, "child-run", source="capture-v1")
         command = execute.call_args.args[1]
         self.assertEqual(command[command.index("--session") + 1], self.session)
-        self.assertEqual(command[command.index("--capture") + 1], "/observers/" + Path(receipt["capture"]).name)
-        self.assertEqual(command[command.index("--url") + 1], "http://console:8000")
-        self.assertIn("--compose-console", command)
+        self.assertEqual(command[command.index("--capture") + 1], "/receipts/" + Path(receipt["capture"]).name)
+        self.assertEqual(command[command.index("--url") + 1], "http://127.0.0.1:8002")
+        self.assertNotIn("--compose-console", command)
         self.assertEqual(receipt["state"], "views-ready")
         self.assertEqual(receipt["browser_observation"], self.observation())
         self.assertEqual(receipt["native_run_id"], "child-run")
@@ -337,7 +338,7 @@ class LauncherTests(unittest.TestCase):
         output, receipt, _, api, _, _, _ = self.launch(reconnect=True)
         api.assert_any_call(output, "/api/sessions/" + self.session)
         self.assertTrue(all(not call.kwargs for call in api.call_args_list))
-        self.assertEqual(receipt["capture"], str(output / "observers" / (self.identity + ".jsonl")))
+        self.assertEqual(receipt["capture"], "/receipts/" + self.identity + "-" + self.launch_id + ".jsonl")
         self.assertEqual(receipt["fixture"], "showcase")
         self.assertEqual(receipt["launch_id"], self.launch_id)
 
@@ -389,12 +390,51 @@ class LauncherTests(unittest.TestCase):
             contexts.enter_context(patch.object(stack.webbrowser, "get", return_value=SimpleNamespace(name="chromium")))
             host_files = contexts.enter_context(patch.object(Path, "is_file", side_effect=AssertionError("host renderer access")))
             output = Path("/prepared")
+            contexts.enter_context(patch.object(stack, "terminal_image", return_value="sha256:terminal"))
+            services = contexts.enter_context(patch.object(stack, "terminal_identity", side_effect=AssertionError("container startup")))
             command, _, _ = stack.terminal_preflight(output)
-        self.assertEqual(command, ["/usr/bin/docker", *stack.compose(output)[1:], "run", "--rm", "--no-deps", "terminal"])
-        self.assertIn("-T", checking.call_args.args[0])
-        self.assertIn("--entrypoint", checking.call_args.args[0])
-        self.assertNotIn("up", checking.call_args.args[0])
+        self.assertEqual(command, ["/usr/bin/docker", *stack.compose(output)[1:], "exec", "terminal", "python", "-m", "claude_terminal"])
+        checking.assert_not_called()
+        services.assert_not_called()
         host_files.assert_not_called()
+
+    def test_container_readiness_checks_actual_service_before_admission(self):
+        output = Path("/prepared")
+        events = []
+        with patch.object(stack, "terminal_identity", side_effect=lambda value: events.append("api-ready")), \
+                patch.object(stack.subprocess, "run", side_effect=lambda *a, **k: (
+                    events.append("curses") or SimpleNamespace(returncode=0, stderr=""))) as checking:
+            stack.terminal_ready(output, {"TERM": "xterm-256color"})
+        self.assertEqual(events, ["api-ready", "curses"])
+        self.assertIn("-T", checking.call_args.args[0])
+        self.assertEqual(checking.call_args.kwargs["env"], {"TERM": "xterm-256color"})
+        with patch.object(stack, "terminal_identity"), patch.object(stack.subprocess, "run",
+                return_value=SimpleNamespace(returncode=1, stderr="no curses")):
+            with self.assertRaisesRegex(RuntimeError, "preflight failed.*no curses"):
+                stack.terminal_ready(output, {})
+
+    def test_terminal_identity_requires_prepared_image_and_service(self):
+        with tempfile.TemporaryDirectory() as raw:
+            output = Path(raw)
+            (output / "deployment.json").write_text(json.dumps({"AGENT_KIT_PROJECT": "owned"}))
+            (output / "build-identity.json").write_text(json.dumps({"terminal_image": "sha256:terminal"}))
+            identity = "a" * 64
+            info = {"Id": identity, "Image": "sha256:terminal", "State": {"Running": True},
+                "Config": {"Labels": {"com.docker.compose.project": "owned", "com.docker.compose.service": "terminal",
+                                       "com.docker.compose.config-hash": "config"}}}
+
+            def execute(args):
+                if "inspect" in args:
+                    return json.dumps([info])
+                if "ps" in args:
+                    return identity
+                return ""
+
+            with patch.object(stack, "run", side_effect=execute):
+                self.assertEqual(stack.terminal_identity(output), info)
+                info["Image"] = "sha256:foreign"
+                with self.assertRaisesRegex(RuntimeError, "identity differs"):
+                    stack.terminal_identity(output)
 
     def test_capture_readiness_checks_source_before_skipping_status(self):
         status = {"source": "capture-v1", "workflow_id": self.session, "run_id": "child-run",
@@ -434,6 +474,8 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(events[0], "drain")
             stopped = events.index([*stack.DOCKER, "stop", identity])
             teardown = events.index([*stack.compose(output), "--profile", "observers", "down"])
+            publisher_stop = events.index([*stack.compose(output), "stop", "python-worker"])
+            self.assertLess(publisher_stop, stopped)
             self.assertLess(stopped, teardown)
             self.assertTrue(any("name=^/agent-kit-job-" + self.identity + "$" in event for event in events))
 
@@ -457,7 +499,7 @@ class LauncherTests(unittest.TestCase):
                             return json.dumps([container])
                         if "label=com.docker.compose.service=terminal" in args:
                             return identity
-                        if failed_operation in args:
+                        if failed_operation in args and identity in args:
                             failed = True
                             raise stack.subprocess.CalledProcessError(1, args, stderr="No such container")
                         if "id=" + identity in args:

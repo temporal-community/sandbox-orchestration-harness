@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 import uuid
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 from temporalio.service import RPCError, RPCStatusCode
@@ -30,7 +30,7 @@ class NativeReadinessTests(unittest.IsolatedAsyncioTestCase):
             (folder / "admission.json").write_text(json.dumps({"fixture": "orders", "created_at": 0}))
             (folder / "consumer.json").write_text("{}")
             state = SimpleNamespace(job_id=identity, owner_workflow_id="agent-kit-" + identity,
-                                    agent_workflow_id=child, agent_run_id="")
+                                    owner_run_id="owner-run", agent_workflow_id=child, agent_run_id="")
             handle = Mock()
             handle.describe = AsyncMock(side_effect=error, return_value=SimpleNamespace(run_id=run_id))
             upstream = FastAPI()
@@ -45,7 +45,9 @@ class NativeReadinessTests(unittest.IsolatedAsyncioTestCase):
                 app = console.create_app()
                 route = next(route for route in app.routes if isinstance(route, APIRoute)
                              and route.path == "/demo/native/{session_id}")
-                result = await route.endpoint(child, from_offset=0)
+                request = Request({"type": "http", "method": "GET", "path": "/demo/native/" + child,
+                                   "headers": [], "client": ("127.0.0.1", 1234)})
+                result = await route.endpoint(child, request=request, from_offset=0)
                 stream.assert_called_once_with(handle, client=upstream.state.temporal)
                 return result
 

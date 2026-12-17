@@ -27,7 +27,7 @@ class NativeTranscriptTests(unittest.IsolatedAsyncioTestCase):
             with patch("connector.activity.info", return_value=SimpleNamespace(workflow_id="w", workflow_run_id="r")):
                 await transport.write(wire)
                 await transport.write('{"type":"control_request","request_id":"id"}\n')
-            rows = service.store.rows("w", "r", 0)
+            rows = service.store.entries
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["record"]["message_json"], wire.rstrip("\n"))
             self.assertEqual(transport.delegate.write.await_args_list[0].args[0], wire)

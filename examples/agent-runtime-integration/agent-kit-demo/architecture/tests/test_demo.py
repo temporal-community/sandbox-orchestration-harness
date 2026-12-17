@@ -1,6 +1,7 @@
 """Exercise the three-view entry without a real browser, job or process signal."""
 
 import copy
+from contextlib import ExitStack
 import importlib.util
 import io
 import json
@@ -9,6 +10,7 @@ from pathlib import Path
 import signal
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("architecture_demo_entry", Path(__file__).resolve().parents[1] / "demo.py")
@@ -54,6 +56,102 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(order, ["preflight", "collector", "browser", "page-observed", "parent-demo"])
         parent.assert_called_once_with(self.output, "lines", "agent-kit-existing-native")
         self.assertEqual(json.loads(self.receipt.read_text())["state"], "architecture-page-observed")
+
+    def composed_launch(self, failure=None):
+        """Exercise both real launchers and terminal helpers with external effects replaced.
+
+        Image inspection and Docker startup remain visible in the event sequence;
+        no terminal preflight, terminal readiness helper or parent demo is mocked.
+        """
+        deployment = json.loads((self.output / "deployment.json").read_text())
+        deployment["AGENT_KIT_TERMINAL_IMAGE"] = "terminal:prepared"
+        (self.output / "deployment.json").write_text(json.dumps(deployment))
+        (self.output / "build-identity.json").write_text(json.dumps({"terminal_image": "sha256:prepared"}))
+        events = []
+        container_id = "a" * 64
+        container = {"Id": container_id, "Image": "sha256:prepared", "State": {"Running": True},
+            "Config": {"Labels": {"com.docker.compose.project": "project", "com.docker.compose.service": "terminal",
+                                   "com.docker.compose.config-hash": "configured"}}}
+
+        def command(arguments, **kwargs):
+            if "image" in arguments and "inspect" in arguments:
+                events.append("image-check")
+                return json.dumps([{"Id": "sha256:wrong" if failure == "image" else "sha256:prepared"}])
+            if "up" in arguments:
+                events.append("terminal-start" if arguments[-1] == "terminal" else "execution-start")
+                return "ready"
+            if "ps" in arguments:
+                return container_id
+            if "inspect" in arguments:
+                return json.dumps([container])
+            raise AssertionError(arguments)
+
+        def collect(*args):
+            events.append("collector")
+            return self.receipt, {**self.config, "observer_id": "observer"}
+
+        def opened(arguments, **kwargs):
+            events.append("graph-open" if "architecture_launch=" in arguments[-1] else "stock-open")
+            return Mock(poll=Mock(return_value=0))
+
+        def page(*args):
+            if failure == "page":
+                raise TimeoutError("no graph page")
+            events.append("graph-observed")
+            return {"ready": True}
+
+        def curses(*args, **kwargs):
+            events.append("curses")
+            return SimpleNamespace(returncode=1 if failure == "curses" else 0, stderr="curses unavailable")
+
+        def request(output, path, *, data=None):
+            if path == "/health":
+                return {"ready": True}
+            self.assertEqual(path, "/api/sessions")
+            events.append("admission")
+            return {"job_id": data["session_id"], "workflow_id": "agent-kit-" + data["session_id"] + "-native",
+                    "agent_run_id": "native-run", "agent_workflow_type": "showcase"}
+
+        with ExitStack() as contexts:
+            contexts.enter_context(patch.object(entry.stack.sys.stdin, "isatty", return_value=True))
+            contexts.enter_context(patch.object(entry.stack.sys.stdout, "isatty", return_value=True))
+            contexts.enter_context(patch.dict(os.environ, {"DISPLAY": ":synthetic"}))
+            contexts.enter_context(patch.object(entry.stack.os, "get_terminal_size", return_value=os.terminal_size((80, 24))))
+            contexts.enter_context(patch.object(entry.stack.shutil, "which", return_value="/usr/bin/docker"))
+            contexts.enter_context(patch.object(entry.stack.webbrowser, "get", return_value=SimpleNamespace(name="chromium")))
+            contexts.enter_context(patch.object(entry.stack, "run", side_effect=command))
+            contexts.enter_context(patch.object(entry, "collector", side_effect=collect))
+            contexts.enter_context(patch.object(entry.subprocess, "Popen", side_effect=opened))
+            contexts.enter_context(patch.object(entry, "page_ready", side_effect=page))
+            contexts.enter_context(patch.object(entry.stack.subprocess, "run", side_effect=curses))
+            contexts.enter_context(patch.object(entry.stack, "request", side_effect=request))
+            contexts.enter_context(patch.object(entry.stack, "native_ready", side_effect=lambda *a, **k: (
+                events.append("native-init") or "native-run")))
+            contexts.enter_context(patch.object(entry.stack, "browser_ready", side_effect=lambda *a, **k: (
+                events.append("stock-observed") or {"ready": True, "mode": "stream-attached"})))
+            contexts.enter_context(patch.object(entry.stack.os, "execve", side_effect=lambda *a: events.append("viewer")))
+            if failure:
+                error = TimeoutError if failure == "page" else RuntimeError
+                with self.assertRaises(error):
+                    entry.demo(self.output)
+            else:
+                entry.demo(self.output)
+        return events
+
+    def test_composed_launcher_observes_graph_before_terminal_and_execution_start(self):
+        events = self.composed_launch()
+        self.assertEqual(events, ["image-check", "collector", "graph-open", "graph-observed", "image-check",
+            "terminal-start", "curses", "execution-start", "admission", "stock-open", "native-init", "stock-observed", "viewer"])
+
+    def test_real_image_prerequisite_failure_prevents_every_view_and_service(self):
+        self.assertEqual(self.composed_launch("image"), ["image-check"])
+
+    def test_unobserved_graph_prevents_terminal_and_execution_start(self):
+        self.assertEqual(self.composed_launch("page"), ["image-check", "collector", "graph-open"])
+
+    def test_container_curses_failure_prevents_execution_start_and_admission(self):
+        self.assertEqual(self.composed_launch("curses"), ["image-check", "collector", "graph-open", "graph-observed",
+            "image-check", "terminal-start", "curses"])
 
     def test_default_cli_uses_showcase(self):
         with patch.object(entry.sys, "argv", ["demo.py", "--output", str(self.output)]), patch.object(entry, "demo") as demo:
