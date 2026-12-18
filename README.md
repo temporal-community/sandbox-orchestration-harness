@@ -243,10 +243,28 @@ export SANDBOX_PROVIDER_CONFIG='{"template":"agent-sandbox","workspace":"dev","d
 
 **Modal** — `compute.ProviderTypeModal`
 
-| Key | Description |
-|-----|-------------|
-| `image` | Container image reference (required) |
-| `app-name` | Modal app name (default: `temporal-sandbox-example`) |
+| Key               | Description                                          |
+| ----------------- | ---------------------------------------------------- |
+| `image`           | Container image reference (required)                 |
+| `app-name`        | Modal app name (default: `temporal-sandbox-example`) |
+| `outbound-policy` | Optional JSON string for the Modal sandbox outbound policy |
+
+When `outbound-policy` is omitted, Modal uses its default egress behavior. When supplied, it applies at sandbox creation, including filesystem restores. Resume uses the sandbox workflow's saved provider config. Invalid policy configuration or a failed Secret lookup prevents creation.
+
+For a GitHub allowlist, set `outbound-policy` to a string containing this JSON.
+
+```json
+{
+  "routes": [
+    {"type": "tls", "domains": ["github.com", "*.github.com"]},
+    {"type": "any", "action": "block"}
+  ]
+}
+```
+
+Modal uses the first matching route. TLS and HTTPS accept exact domain names, `*.example.com` for subdomains at any depth, and `*` for all domains. IP routes use `{"type":"ip","cidrs":["203.0.113.0/24"]}`. End every policy with a single `any` route whose action is `allow` or `block`.
+
+HTTPS routes require top-level `"allowTLSDecryption": true`. Put an HTTPS route before an overlapping TLS route when you want header replacement. Its optional `headerReplacements` array can include static headers such as `{"headers":{"X-Client":"sandbox"}}` and Secret-backed templates such as `{"secretName":"api-token","headers":{"Authorization":"Bearer $API_TOKEN"}}`. Use `$$` for a literal dollar sign. The Modal worker credential must have access to the named Secret. Store credential values in Modal Secrets and put only names and templates in the provider config. Modal applies replacements in its outbound proxy. If the workload does not pick up Modal's CA bundle, configure its HTTPS client to trust `/etc/modal/sandbox-egress-ca.crt`. Secret provisioning, rotation, and deletion are managed by the caller. See [Modal outbound policies](https://modal.com/docs/guide/outbound-policies).
 
 **GKE Agent Sandbox** — `compute.ProviderTypeGKEAgentSandbox`
 

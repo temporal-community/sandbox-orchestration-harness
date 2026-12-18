@@ -24,27 +24,41 @@ func newModalProvider(config map[string]string) (compute.Provider, error) {
 	if appName == "" {
 		appName = "temporal-sandbox-example"
 	}
+	outboundPolicy, err := parseOutboundPolicy(config)
+	if err != nil {
+		return nil, err
+	}
 	client, err := modal.NewClient()
 	if err != nil {
 		return nil, fmt.Errorf("modal: create client: %w", err)
 	}
-	return &modalProvider{client: client, image: image, appName: appName}, nil
+	return &modalProvider{client: client, image: image, appName: appName, outboundPolicy: outboundPolicy}, nil
 }
 
 type modalProvider struct {
-	client  *modal.Client
-	image   string
-	appName string
+	client         *modal.Client
+	image          string
+	appName        string
+	outboundPolicy *outboundPolicyConfig
 }
 
 func (p *modalProvider) Start(ctx context.Context, taskQueueName string) (*compute.ProviderStatus, error) {
+	return p.createSandbox(ctx, taskQueueName, p.client.Images.FromRegistry(p.image, nil))
+}
+
+func (p *modalProvider) createSandbox(ctx context.Context, taskQueueName string, img *modal.Image) (*compute.ProviderStatus, error) {
+	policy, err := p.outboundPolicy.resolve(ctx, p.client.Secrets.FromName)
+	if err != nil {
+		return nil, err
+	}
 	app, err := p.client.Apps.FromName(ctx, p.appName, &modal.AppFromNameParams{CreateIfMissing: true})
 	if err != nil {
 		return nil, fmt.Errorf("modal: get app: %w", err)
 	}
-	img := p.client.Images.FromRegistry(p.image, nil)
 	sb, err := p.client.Sandboxes.Create(ctx, app, img, &modal.SandboxCreateParams{
-		Env: map[string]string{"TEMPORAL_TASK_QUEUE": taskQueueName},
+		Command:        []string{"sleep", "infinity"},
+		Env:            map[string]string{"TEMPORAL_TASK_QUEUE": taskQueueName},
+		OutboundPolicy: policy,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("modal: create sandbox: %w", err)
@@ -92,21 +106,11 @@ func (p *modalProvider) Snapshot(ctx context.Context, status *compute.ProviderSt
 }
 
 func (p *modalProvider) StartFromSnapshot(ctx context.Context, taskQueueName string, snapshot *compute.ProviderSnapshot) (*compute.ProviderStatus, error) {
-	app, err := p.client.Apps.FromName(ctx, p.appName, &modal.AppFromNameParams{CreateIfMissing: true})
-	if err != nil {
-		return nil, fmt.Errorf("modal: get app: %w", err)
-	}
 	img, err := p.client.Images.FromID(ctx, snapshot.SnapshotID, nil)
 	if err != nil {
 		return nil, fmt.Errorf("modal: get snapshot image: %w", err)
 	}
-	sb, err := p.client.Sandboxes.Create(ctx, app, img, &modal.SandboxCreateParams{
-		Env: map[string]string{"TEMPORAL_TASK_QUEUE": taskQueueName},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("modal: create sandbox from snapshot: %w", err)
-	}
-	return &compute.ProviderStatus{InstanceID: sb.SandboxID}, nil
+	return p.createSandbox(ctx, taskQueueName, img)
 }
 
 func (p *modalProvider) DeleteSnapshot(ctx context.Context, snapshot *compute.ProviderSnapshot) error {
