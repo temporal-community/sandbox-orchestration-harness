@@ -34,7 +34,11 @@ func (s attributionSandboxes) Create(_ context.Context, app *modal.App, image *m
 }
 
 func TestModalLaunchAndRestoreKeepEnvironmentAndTags(t *testing.T) {
-	tags := map[string]string{"agent": "jig", "team": "builders", "user": "user-1"}
+	wantTags := map[string]string{"component": "build", "cost-center": "42"}
+	tags, err := parseTags(map[string]string{"tags": `{"component":"build","cost-center":"42"}`})
+	if err != nil {
+		t.Fatal(err)
+	}
 	provider := &modalProvider{
 		client:  &modal.Client{Images: attributionImages{}, Apps: attributionApps{}},
 		imageID: "im-Approved", appName: "iap", environment: "staging", tags: tags,
@@ -46,7 +50,7 @@ func TestModalLaunchAndRestoreKeepEnvironmentAndTags(t *testing.T) {
 		check: func(app *modal.App, image *modal.Image, params *modal.SandboxCreateParams) {
 			launches++
 			if app.Name != "iap" || app.Environment != "staging" || image.ImageID != wantImage ||
-				!maps.Equal(params.Tags, tags) {
+				!maps.Equal(params.Tags, wantTags) {
 				t.Fatalf("create got environment %q, image %q and tags %v", app.Environment, image.ImageID, params.Tags)
 			}
 		},
@@ -62,5 +66,20 @@ func TestModalLaunchAndRestoreKeepEnvironmentAndTags(t *testing.T) {
 	}
 	if launches != 2 {
 		t.Fatalf("got %d sandbox launches, want 2", launches)
+	}
+}
+
+func TestRejectInvalidTags(t *testing.T) {
+	for _, raw := range []string{`null`, `[]`, `{"": "value"}`, `{"key": null}`, `{"key": 42}`} {
+		if _, err := parseTags(map[string]string{"tags": raw}); err == nil {
+			t.Errorf("accepted invalid tags %s", raw)
+		}
+	}
+}
+
+func TestTagsFromSavedProviderConfig(t *testing.T) {
+	got, err := parseTags(map[string]string{"tag-component": "build"})
+	if err != nil || !maps.Equal(got, map[string]string{"component": "build"}) {
+		t.Fatalf("got tags %v and error %v", got, err)
 	}
 }

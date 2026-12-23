@@ -2,6 +2,7 @@ package modal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -35,14 +36,9 @@ func newModalProvider(config map[string]string) (compute.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	tags := make(map[string]string)
-	for _, name := range []string{"agent", "team", "user"} {
-		if value, ok := config["tag-"+name]; ok {
-			if strings.TrimSpace(value) == "" {
-				return nil, fmt.Errorf("modal: tag-%s must be nonempty", name)
-			}
-			tags[name] = value
-		}
+	tags, err := parseTags(config)
+	if err != nil {
+		return nil, err
 	}
 	environment := config["environment"]
 	client, err := modal.NewClientWithOptions(&modal.ClientParams{Environment: environment})
@@ -53,6 +49,33 @@ func newModalProvider(config map[string]string) (compute.Provider, error) {
 		client: client, image: image, imageID: imageID, appName: appName,
 		environment: environment, tags: tags, outboundPolicy: outboundPolicy,
 	}, nil
+}
+
+func parseTags(config map[string]string) (map[string]string, error) {
+	tags := make(map[string]string)
+	if raw, ok := config["tags"]; ok {
+		var decoded map[string]*string
+		if err := json.Unmarshal([]byte(raw), &decoded); err != nil || decoded == nil {
+			return nil, fmt.Errorf("modal: tags must be a JSON object with string values")
+		}
+		for key, value := range decoded {
+			if strings.TrimSpace(key) == "" || value == nil {
+				return nil, fmt.Errorf("modal: tags must have nonempty keys and string values")
+			}
+			tags[key] = *value
+		}
+		return tags, nil
+	}
+	// Existing workflows may restore with saved tag-* provider config.
+	for key, value := range config {
+		if name, ok := strings.CutPrefix(key, "tag-"); ok {
+			if strings.TrimSpace(name) == "" || strings.TrimSpace(value) == "" {
+				return nil, fmt.Errorf("modal: tag keys and values must be nonempty")
+			}
+			tags[name] = value
+		}
+	}
+	return tags, nil
 }
 
 type modalProvider struct {
