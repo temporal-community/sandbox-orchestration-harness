@@ -245,11 +245,16 @@ export SANDBOX_PROVIDER_CONFIG='{"template":"agent-sandbox","workspace":"dev","d
 
 | Key               | Description                                          |
 | ----------------- | ---------------------------------------------------- |
-| `image`           | Container image reference (required)                 |
+| `image`           | Container registry image reference. Set exactly one of `image` or `image-id`. |
+| `image-id`        | Immutable Modal image ID for fresh sandboxes.        |
 | `app-name`        | Modal app name (default: `temporal-sandbox-example`) |
+| `environment`     | Modal environment. Defaults to the SDK profile environment. |
+| `tag-agent`, `tag-team`, `tag-user` | Optional session attribution applied at creation and restore. |
 | `outbound-policy` | Optional JSON string for the Modal sandbox outbound policy |
 
 When `outbound-policy` is omitted, Modal uses its default egress behavior. When supplied, it applies at sandbox creation, including filesystem restores. Resume uses the sandbox workflow's saved provider config. Invalid policy configuration or a failed Secret lookup prevents creation.
+
+Filesystem restore launches from the saved snapshot image in the original environment. It reapplies the session tags from the saved provider configuration.
 
 For a GitHub allowlist, set `outbound-policy` to a string containing this JSON.
 

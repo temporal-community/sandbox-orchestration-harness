@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"strings"
 	"time"
 
 	modal "github.com/modal-labs/modal-client/go"
@@ -15,10 +17,15 @@ func init() {
 	compute.Register(compute.ProviderTypeModal, newModalProvider)
 }
 
+var imageIDPattern = regexp.MustCompile(`^im-[A-Za-z0-9]+$`)
+
 func newModalProvider(config map[string]string) (compute.Provider, error) {
-	image := config["image"]
-	if image == "" {
-		return nil, fmt.Errorf("modal: image required")
+	image, imageID := config["image"], config["image-id"]
+	if (image == "") == (imageID == "") {
+		return nil, fmt.Errorf("modal: exactly one of image or image-id is required")
+	}
+	if imageID != "" && !imageIDPattern.MatchString(imageID) {
+		return nil, fmt.Errorf("modal: invalid image-id")
 	}
 	appName := config["app-name"]
 	if appName == "" {
@@ -28,21 +35,44 @@ func newModalProvider(config map[string]string) (compute.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	client, err := modal.NewClient()
+	tags := make(map[string]string)
+	for _, name := range []string{"agent", "team", "user"} {
+		if value, ok := config["tag-"+name]; ok {
+			if strings.TrimSpace(value) == "" {
+				return nil, fmt.Errorf("modal: tag-%s must be nonempty", name)
+			}
+			tags[name] = value
+		}
+	}
+	environment := config["environment"]
+	client, err := modal.NewClientWithOptions(&modal.ClientParams{Environment: environment})
 	if err != nil {
 		return nil, fmt.Errorf("modal: create client: %w", err)
 	}
-	return &modalProvider{client: client, image: image, appName: appName, outboundPolicy: outboundPolicy}, nil
+	return &modalProvider{
+		client: client, image: image, imageID: imageID, appName: appName,
+		environment: environment, tags: tags, outboundPolicy: outboundPolicy,
+	}, nil
 }
 
 type modalProvider struct {
 	client         *modal.Client
 	image          string
+	imageID        string
 	appName        string
+	environment    string
+	tags           map[string]string
 	outboundPolicy *outboundPolicyConfig
 }
 
 func (p *modalProvider) Start(ctx context.Context, taskQueueName string) (*compute.ProviderStatus, error) {
+	if p.imageID != "" {
+		img, err := p.client.Images.FromID(ctx, p.imageID, nil)
+		if err != nil {
+			return nil, fmt.Errorf("modal: get approved image: %w", err)
+		}
+		return p.createSandbox(ctx, taskQueueName, img)
+	}
 	return p.createSandbox(ctx, taskQueueName, p.client.Images.FromRegistry(p.image, nil))
 }
 
@@ -51,7 +81,10 @@ func (p *modalProvider) createSandbox(ctx context.Context, taskQueueName string,
 	if err != nil {
 		return nil, err
 	}
-	app, err := p.client.Apps.FromName(ctx, p.appName, &modal.AppFromNameParams{CreateIfMissing: true})
+	app, err := p.client.Apps.FromName(ctx, p.appName, &modal.AppFromNameParams{
+		CreateIfMissing: true,
+		Environment:     p.environment,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("modal: get app: %w", err)
 	}
@@ -59,6 +92,7 @@ func (p *modalProvider) createSandbox(ctx context.Context, taskQueueName string,
 		Command:        []string{"sleep", "infinity"},
 		Env:            map[string]string{"TEMPORAL_TASK_QUEUE": taskQueueName},
 		OutboundPolicy: policy,
+		Tags:           p.tags,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("modal: create sandbox: %w", err)
