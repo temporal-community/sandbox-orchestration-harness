@@ -25,7 +25,8 @@ const DefaultTaskQueue = "sandbox-control"
 const creationMemo = "sandbox.nexus.creation"
 
 type Config struct {
-	TaskQueue string
+	TaskQueue       string
+	ProviderProfile *ProviderProfile
 }
 
 // Register adds the existing SDK workflow, its activities, and the Nexus service.
@@ -125,6 +126,13 @@ func createOperation[I interface{ Validate() error }](reference nexus.OperationR
 				return temporalnexus.TemporalOperationResult[nexus.NoValue]{}, badRequest(err.Error())
 			}
 			spec := request(input)
+			if cfg.ProviderProfile != nil {
+				resolved, err := cfg.ProviderProfile.resolve(spec.Provider)
+				if err != nil {
+					return temporalnexus.TemporalOperationResult[nexus.NoValue]{}, err
+				}
+				spec.Provider = resolved
+			}
 			if !compute.IsRegistered(spec.Provider.Type) {
 				return temporalnexus.TemporalOperationResult[nexus.NoValue]{}, badRequest("unknown compute provider")
 			}

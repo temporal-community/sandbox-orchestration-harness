@@ -4,6 +4,8 @@ A Go example for running shell commands inside ephemeral, isolated compute envir
 
 For callers outside Temporal workflows, the [Nexus interface and minimal OpenAI Agents SDK example](examples/nexus-agent/README.md) expose the same provider lifecycle through generated Go/Python bindings and asynchronous operations.
 
+An operator can pass a `ProviderProfile` when registering the Nexus service to fix the provider type and configuration. An optional `AllowedTags` map lists the exact tag names and values clients can include in `compute_provider.config.tags`. The Nexus service passes accepted tags to the provider with the fixed profile.
+
 Regenerating Nexus bindings requires [nexgen 0.2.3](examples/nexus-agent/README.md#generate-and-test).
 
 ## Architecture

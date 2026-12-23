@@ -61,7 +61,13 @@ func TestNexusIntegration(t *testing.T) {
 		return p, nil
 	})
 	w := worker.New(c, queue, worker.Options{MaxConcurrentNexusTaskExecutionSize: 1})
-	require.NoError(t, Register(w, c, Config{TaskQueue: queue}))
+	require.NoError(t, Register(w, c, Config{
+		TaskQueue: queue,
+		ProviderProfile: &ProviderProfile{
+			Provider:    compute.ProviderDetails{Type: providerType, Config: map[string]string{"template-id": "test-template"}},
+			AllowedTags: map[string]string{"component": "build"},
+		},
+	}))
 	require.NoError(t, w.Start())
 	defer w.Stop()
 	nc, err := c.NewNexusClient(client.NexusClientOptions{Endpoint: queue, Service: gen.SandboxControl.ServiceName})
@@ -76,7 +82,7 @@ func TestNexusIntegration(t *testing.T) {
 	}
 	sandbox := gen.SandboxHandle{SandboxID: "sandbox-test/" + uuid.NewString()}
 	provider := gen.ProviderDetails{Type: string(providerType), Config: gen.ProviderDetailsConfig{
-		AdditionalProperties: map[string]string{"template-id": "test-template"},
+		AdditionalProperties: map[string]string{"tags": `{"component":"build"}`},
 	}}
 	creation, err := nc.ExecuteOperation(ctx, gen.SandboxControl.Create, gen.CreateInput{SandboxID: sandbox.SandboxID, ComputeProvider: provider},
 		client.StartNexusOperationOptions{ID: uuid.NewString(), ScheduleToCloseTimeout: time.Minute})
@@ -104,7 +110,7 @@ func TestNexusIntegration(t *testing.T) {
 	invoke(gen.SandboxControl.Create, gen.CreateInput{SandboxID: sandbox.SandboxID, ComputeProvider: provider}, nil)
 	// Changed provider configuration must not reuse an already initialized sandbox.
 	changed := provider
-	changed.Config = gen.ProviderDetailsConfig{AdditionalProperties: map[string]string{"template-id": "other-template"}}
+	changed.Config = gen.ProviderDetailsConfig{AdditionalProperties: map[string]string{}}
 	rejected, err := nc.ExecuteOperation(ctx, gen.SandboxControl.Create,
 		gen.CreateInput{SandboxID: sandbox.SandboxID, ComputeProvider: changed},
 		client.StartNexusOperationOptions{ID: uuid.NewString(), ScheduleToCloseTimeout: time.Minute})
@@ -129,7 +135,7 @@ func TestNexusIntegration(t *testing.T) {
 	p.mu.Lock()
 	require.Equal(t, 2, p.stops)
 	require.Equal(t, 1, p.starts)
-	require.Equal(t, map[string]string{"template-id": "test-template"}, p.config)
+	require.Equal(t, map[string]string{"template-id": "test-template", "tags": `{"component":"build"}`}, p.config)
 	p.mu.Unlock()
 }
 
